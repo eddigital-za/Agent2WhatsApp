@@ -35,4 +35,18 @@ conflict={**base,'jobs':[job(5,0,1,pickup=eta('2027-05-03'),delivery=eta('2027-0
 partial=solver.optimise(conflict,budget=8)['options']
 assert partial, 'Reserve search time for workable subsets when the complete load fails its driver-hours check'
 assert any('5' in option['jobs'] for option in partial)
+# Multiple individually impossible same-day drives must not hide a workable
+# job in that same pickup-date cluster. Raw continuous driving fits; the
+# eight-hour daily-driving screen correctly rejects the two long jobs.
+crowded={**base,'durations':[[0,20000,32400],[20000,0,25000],[32400,25000,0]],
+ 'jobs':[job(10,0,1,pickup=eta('2027-05-03'),delivery=eta('2027-05-04')),
+         job(11,0,2,pickup=eta('2027-05-03'),delivery=eta('2027-05-03')),
+         job(12,0,2,pickup=eta('2027-05-03'),delivery=eta('2027-05-03')),
+         job(13,0,1,pickup=eta('2027-05-03'),delivery=eta('2027-05-04'))]}
+screened=solver.optimise(crowded,budget=6)['options']
+assert screened, 'Workable cargo must survive multiple incompatible jobs in the same date cluster'
+assert any(set(o['jobs'])=={'10','13'} for o in screened), 'Combine the compatible survivors into a load'
+assert all(set(o['jobs'])<= {'10','13'} for o in screened)
+assert all(next(s for s in o['stops'] if s['kind']=='Pickup')['date']=='2027-05-03' for o in screened)
+assert all(next(s for s in o['stops'] if s['kind']=='Drop-off')['date']=='2027-05-04' for o in screened)
 print('PASS: real PyVRP worker, automatic onward/return pairing, confirmed dates, precedence, dynamic capacity, future departure, one-vehicle return and impossible dates. Synthetic data only.')

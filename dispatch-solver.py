@@ -172,7 +172,7 @@ def optimise(data, budget=24):
     # If all-date combination fails its driver screen, independently test each
     # dated pickup cluster with undated fill-ins rather than hide every order.
     if not options:
-        deadline=started+budget
+        deadline=started+budget*.85
         dates=sorted({j.get('pickup',{}).get('date') for j in own if j.get('pickup') and j['pickup'].get('confidence')=='confirmed'}-{None})
         tested={tuple(j['id'] for j in own)}
         for date in dates:
@@ -192,6 +192,38 @@ def optimise(data, budget=24):
                 for bias in biases[:3]:
                     option=solve(pool,5,bias)
                     if option:option['direct']=False;options.append(option)
+    # A raw PyVRP route can fit its continuous time windows but fail the
+    # daily-driving screen. Removing that entire route loses feasible cargo.
+    # Reserve bounded time to seed individually screened jobs, then insert
+    # other pickup/drop-off pairs using the SAME schedule and capacity checks.
+    if not options:
+        deadline=started+budget
+        for pool,direct in scenarios:
+            if time.monotonic()>=deadline:break
+            ranked=sorted(range(len(pool)),key=lambda i:(pool[i]['conditional'],
+                (pool[i].get('pickup') or {}).get('date','9999'),
+                (pool[i].get('delivery') or {}).get('date','9999'),pool[i]['id']))
+            for capacity in (5,7,12):
+                for seed in ranked:
+                    if time.monotonic()>=deadline:break
+                    actions=[(True,seed),(False,seed)]
+                    option=schedule(actions,pool,capacity)
+                    if not option:continue
+                    used={seed}
+                    for i in ranked:
+                        if i in used or time.monotonic()>=deadline:continue
+                        best=None
+                        for pickup_at in range(len(actions)+1):
+                            for drop_at in range(pickup_at+1,len(actions)+2):
+                                if time.monotonic()>=deadline:break
+                                trial=actions.copy();trial.insert(pickup_at,(True,i));trial.insert(drop_at,(False,i))
+                                candidate=schedule(trial,pool,capacity)
+                                if candidate and (best is None or candidate['distance']<best[0]['distance']):
+                                    best=(candidate,trial)
+                        if best:option,actions=best;used.add(i)
+                    option['own']=sum(not pool[i]['conditional'] for i in used)
+                    option['conditional']=sum(pool[i]['conditional'] for i in used)
+                    option['direct']=direct;options.append(option)
     options.sort(key=lambda o:(-o['own'],o['conditional'],-len(o['jobs']),o['capacity']>7,o['distance'],o['capacity']))
     unique=[];seen=set()
     for option in options:

@@ -66,7 +66,7 @@ function createOptimizer({fetcher=globalThis.fetch,solve=runPython,now=()=>Date.
   // Cache the solver's inputs, not record identities or ETA/source metadata.
   const when=eta=>eta?Object.fromEntries(['date','time','precision','confidence','window'].map(k=>[k,eta[k]||''])):null;
   const pack=j=>({id:j.id,from:j.from,to:j.to,bikes:j.load.bikes,cars:j.load.cars,pickup:when(j.collection),delivery:when(j.drop),conditional:j.conditional});
-  const key=hash([today,jobs.map(pack),direct.map(pack)]);
+  const key=hash(['screened-insertion-v2',today,jobs.map(pack),direct.map(pack)]);
   return {key,base,jobs,direct,instant,today,kept};
  }
  function decorate(request,result){
@@ -118,7 +118,7 @@ function createOptimizer({fetcher=globalThis.fetch,solve=runPython,now=()=>Date.
    const pack=j=>({id:j.id,from:towns.indexOf(j.from),to:towns.indexOf(j.to),bikes:j.load.bikes,cars:j.load.cars,pickup:j.collection,delivery:j.drop,conditional:j.conditional});
    const output=all.length?await solve({today:request.today,instant:request.instant,towns,distances:matrix.distances,durations:matrix.durations,jobs:request.jobs.map(pack),direct:request.direct.map(pack)}):{options:[]};
    const execution=decorate(request,output);cached={key:request.key,output,updatedAt:execution.optimizer.updatedAt};persist();retryAt=0;
-   console.info('Dispatch PyVRP ready',JSON.stringify({bookings:execution.bookingCount,trips:execution.tripCount,options:execution.journeys.length}));onResult(execution);
+   console.info('Dispatch PyVRP ready',JSON.stringify({bookings:execution.bookingCount,trips:execution.tripCount,eligible:request.jobs.length,options:execution.journeys.length,loads:execution.journeys.map(j=>({orders:j.source.length,route:j.route,start:j.start,end:j.end})),blocked:Object.fromEntries([...new Set(execution.blocked.map(b=>b.reason))].map(reason=>[reason,execution.blocked.filter(b=>b.reason===reason).length]))}));onResult(execution);
   }catch(error){failure=error.message;retryAt=now()+60000;console.error('Dispatch trip optimiser held:',failure);}
   finally{pending=false;if(desired&&desired.key!==request.key&&now()>=retryAt)void compute(desired);}
  }
