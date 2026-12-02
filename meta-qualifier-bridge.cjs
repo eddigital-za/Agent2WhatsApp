@@ -61,8 +61,11 @@ function installMetaQualifier({app,client,env=process.env,fetchFn=fetch}) {
    res.set("Cache-Control","no-store").json({status,replay:read("replay-ad-v2",null),shadow:results});
  });
  async function request(payload){
-   const r=await fetchFn(env.META_QUALIFIER_URL,{method:"POST",headers:{authorization:`Bearer ${env.META_QUALIFIER_TOKEN}`,"content-type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(22000)});
-   if(!r.ok)throw Error(`qualifier_http_${r.status}`);
+   const r=await fetchFn(env.META_QUALIFIER_URL,{method:"POST",headers:{authorization:`Bearer ${env.META_QUALIFIER_TOKEN}`,"content-type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(45000)});
+   if(!r.ok) {
+     const body=await r.json().catch(()=>null);
+     throw Error(String(body?.error||"").match(/^model_[a-z0-9_]+$/)?.[0]||`qualifier_http_${r.status}`);
+   }
    const out=await r.json();
    if(!["draft","handoff"].includes(out?.action))throw Error("bad_qualifier_result");
    return out;
@@ -124,7 +127,7 @@ function installMetaQualifier({app,client,env=process.env,fetchFn=fetch}) {
      try {
        const canary=await request({turns:["Kawasaki Z1400 from Joburg to Cape Town"]});
        status.modelProbe=canary.action==="draft"&&canary.asked?.length===1&&canary.asked[0]==="timing"?"pass":"unexpected_draft";
-     } catch(error){status.modelProbe=String(error.message).match(/^qualifier_http_\d+$/)?.[0]||"failed";}
+     } catch(error){status.modelProbe=String(error.message).match(/^(?:qualifier_http_\d+|model_[a-z0-9_]+)$/)?.[0]||"failed";}
    }
    if(linked)retrospective().catch(()=>{});
  }
