@@ -60,8 +60,7 @@ async function qualify(input,{apiKey,model,fetchFn=fetch}) {
   try {
    const errorBody=await response.json();
    const candidate=String(errorBody?.error?.code||errorBody?.error?.type||"").toLowerCase();
-   const allowed=new Set(["insufficient_quota","rate_limit_exceeded","billing_hard_limit_reached","model_not_found","invalid_api_key"]);
-   if(allowed.has(candidate))providerCode=candidate;
+   if(/^[a-z][a-z0-9_]{1,47}$/.test(candidate))providerCode=candidate;
   } catch {}
   throw Error(`model_http_${response.status}${providerCode?`_${providerCode}`:""}`);
  }
