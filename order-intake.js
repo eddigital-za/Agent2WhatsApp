@@ -19,6 +19,22 @@ const COMMIT_WEBHOOK_URL=process.env.COMMIT_WEBHOOK_URL||'';
 const HISTORY_WEBHOOK_URL=process.env.HISTORY_WEBHOOK_URL||'';
 
 const salesReasonerStatus=installSalesReasoner(app,{apiKey:OPENAI_API_KEY,model:OPENAI_MODEL});
+// Separate, read-only qualification lane; cannot send WhatsApp or edit orders.
+const {qualify:qualifyMeta}=require("./meta-qualifier.cjs");
+const {timingSafeEqual:qualifierEqual}=require("node:crypto");
+let qualifierWindow=0, qualifierCalls=0;
+app.post("/meta-qualifier/analyse",async(req,res)=>{
+  const token=process.env.META_QUALIFIER_TOKEN||"";
+  const expected=Buffer.from(`Bearer ${token}`),got=Buffer.from(req.get("authorization")||"");
+  if(token.length<48||got.length!==expected.length||!qualifierEqual(got,expected))return res.sendStatus(401);
+  if(Date.now()-qualifierWindow>=60000){qualifierWindow=Date.now();qualifierCalls=0;}
+  if(++qualifierCalls>100)return res.sendStatus(429);
+  try {
+    const result=await qualifyMeta(req.body,{apiKey:OPENAI_API_KEY,model:OPENAI_MODEL});
+    res.set("Cache-Control","no-store").json(result);
+  } catch(e) {res.status(503).json({error:String(e.message).match(/^model_[a-z0-9_]+$/)?.[0]||"qualification_unavailable"});}
+});
+
 
 fs.mkdirSync(DB_DIR,{recursive:true});
 const db=new DatabaseSync(DB_PATH);
