@@ -55,7 +55,16 @@ async function qualify(input,{apiKey,model,fetchFn=fetch}) {
    text:{format:{type:"json_schema",name:"whatsapp_qualification",strict:true,schema}},max_output_tokens:1600}),
   signal:AbortSignal.timeout(35000)
  }); } catch(e) { throw Error(e.name==="TimeoutError"?"model_timeout":"model_network_error"); }
- if(!response.ok)throw Error(`model_http_${response.status}`);
+ if(!response.ok){
+  let providerCode="";
+  try {
+   const errorBody=await response.json();
+   const candidate=String(errorBody?.error?.code||errorBody?.error?.type||"").toLowerCase();
+   const allowed=new Set(["insufficient_quota","rate_limit_exceeded","billing_hard_limit_reached","model_not_found","invalid_api_key"]);
+   if(allowed.has(candidate))providerCode=candidate;
+  } catch {}
+  throw Error(`model_http_${response.status}${providerCode?`_${providerCode}`:""}`);
+ }
  const body=await response.json();
  const raw=body.output_text || body.output?.flatMap(x=>x.content||[]).find(x=>x.type==="output_text")?.text;
  if(!raw)throw Error(body.status==="incomplete"?"model_incomplete":"model_no_output");
