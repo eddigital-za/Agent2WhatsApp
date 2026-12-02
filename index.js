@@ -46,6 +46,11 @@ const client = process.env.SHARED_BRIDGE_URL ? new SharedClient(process.env.SHAR
 });
 installIngress(app,client,{groups:()=>[process.env.ORDER_INTAKE_GROUP_ID].filter(Boolean),controllers:[process.env.ALLOWED_DIRECT_ID||"263311610368253@lid"]});
 const sharedBridge = installBridge(app, client, MessageMedia);
+let metaQualifierStatus = () => ({mode:"off"});
+try {
+  metaQualifierStatus = require("./meta-qualifier-bridge.cjs").installMetaQualifier({app,client});
+} catch { console.warn("Meta qualifier observer unavailable; existing routing unchanged"); }
+
 
 
 let latestQr = null;
@@ -54,7 +59,7 @@ let startupRecoveryUsed=false;
 let startupTimer;
 
 app.get("/health", (req, res) => {
-  res.json({ok:true,whatsappReady:gatewayReady,ordersAlbumRelease:true});
+  res.json({ok:true,whatsappReady:gatewayReady,ordersAlbumRelease:true,metaQualifier:metaQualifierStatus()});
 });
 
 app.get("/qr", (req, res) => {
