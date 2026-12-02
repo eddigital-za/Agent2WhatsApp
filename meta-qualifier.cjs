@@ -48,16 +48,17 @@ async function qualify(input,{apiKey,model,fetchFn=fetch}) {
  if(!apiKey)throw Error("model_not_configured");
  if(!Array.isArray(input?.turns)||!input.turns.length||input.turns.length>24) throw Error("invalid_turns");
  const turns=input.turns.map(safeText);
- const response=await fetchFn("https://api.openai.com/v1/responses",{
+ let response;
+ try { response=await fetchFn("https://api.openai.com/v1/responses",{
   method:"POST",headers:{authorization:`Bearer ${apiKey}`,"content-type":"application/json"},
   body:JSON.stringify({model,store:false,input:[{role:"system",content:system},{role:"user",content:JSON.stringify(turns)}],
-   text:{format:{type:"json_schema",name:"whatsapp_qualification",strict:true,schema}},max_output_tokens:650}),
-  signal:AbortSignal.timeout(18000)
- });
+   text:{format:{type:"json_schema",name:"whatsapp_qualification",strict:true,schema}},max_output_tokens:1600}),
+  signal:AbortSignal.timeout(35000)
+ }); } catch(e) { throw Error(e.name==="TimeoutError"?"model_timeout":"model_network_error"); }
  if(!response.ok)throw Error(`model_http_${response.status}`);
  const body=await response.json();
- const raw=body.output?.flatMap(x=>x.content||[]).find(x=>x.type==="output_text")?.text;
- if(!raw)throw Error("model_no_output");
+ const raw=body.output_text || body.output?.flatMap(x=>x.content||[]).find(x=>x.type==="output_text")?.text;
+ if(!raw)throw Error(body.status==="incomplete"?"model_incomplete":"model_no_output");
  const result=JSON.parse(raw);
  if(typeof result.handoff!=="boolean")throw Error("model_invalid_output");
  const draft=decide(turns,result,{asked:Array.isArray(input.asked)?input.asked.filter(f=>fields.includes(f)):[]});
