@@ -44,11 +44,11 @@ async function replayChat(messages,request) {
 function installMetaQualifier({app,client,env=process.env,fetchFn=fetch}) {
  const status={mode:"shadow",accountVerified:false,modelProbe:"waiting",attribution:"verified_ad_only",replay:{state:"waiting",chats:0,drafts:0,repeatViolations:0,errors:0},shadow:{admitted:0,drafts:0,handoffs:0,ownerStops:0,errors:0}};
  if(env.META_QUALIFIER_MODE!=="shadow" || !env.META_QUALIFIER_TOKEN || !env.META_QUALIFIER_URL) return ()=>({mode:"off"});
- const states=new Map(),timers=new Map();let running=false,linked=false,modelChecked=false;
+ const states=new Map(),timers=new Map();let running=false,linked=false,modelChecking=false,probeAttempts=0;
  fs.mkdirSync(folder,{recursive:true,mode:0o700});
  const read=(name,fallback)=>{try{return JSON.parse(fs.readFileSync(`${folder}/${name}.json`,"utf8"));}catch{return fallback;}};
  const save=(name,data)=>{fs.writeFileSync(`${folder}/${name}.tmp`,JSON.stringify(data),{mode:0o600});fs.renameSync(`${folder}/${name}.tmp`,`${folder}/${name}.json`);};
- const replay=read("replay-ad-v2",null);if(replay?.stats)status.replay=replay.stats;
+ const replay=read("replay-ad-v3",null);if(replay?.stats)status.replay=replay.stats;
  const prior=read("shadow",null);if(prior?.stats)status.shadow=prior.stats;
  let results=(prior?.results||[]).filter(x=>Date.now()-x.at<7*86400000);
  for (const [key,state] of prior?.states||[]) if(Date.now()-state.at<7*86400000)states.set(key,state);
@@ -58,7 +58,7 @@ function installMetaQualifier({app,client,env=process.env,fetchFn=fetch}) {
  app.get("/meta-qualifier/review",(req,res)=>{
    const got=Buffer.from(req.get("authorization")||"");const expected=Buffer.from(`Bearer ${env.META_QUALIFIER_TOKEN}`);
    if(got.length!==expected.length||!timingSafeEqual(got,expected))return res.sendStatus(401);
-   res.set("Cache-Control","no-store").json({status,replay:read("replay-ad-v2",null),shadow:results});
+   res.set("Cache-Control","no-store").json({status,replay:read("replay-ad-v3",null),shadow:results});
  });
  async function request(payload){
    const r=await fetchFn(env.META_QUALIFIER_URL,{method:"POST",headers:{authorization:`Bearer ${env.META_QUALIFIER_TOKEN}`,"content-type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(45000)});
@@ -110,30 +110,33 @@ function installMetaQualifier({app,client,env=process.env,fetchFn=fetch}) {
    },{start:replayStart,end:cutoff});
    const stats={state:"complete",scanned:candidates.scanned,omitted:candidates.omitted,chats:0,drafts:0,handoffs:0,repeatViolations:0,errors:candidates.errors,attributed:candidates.found.length};
    const detail=[];
-   for(const chat of candidates.found.slice(0,13)){
+   for(const chat of [...candidates.found].sort((a,b)=>a.messages[0].t-b.messages[0].t).slice(0,13)){
      const run=await replayChat(chat.messages,request);
      detail.push({chat:masks(chat.id),...run});stats.chats++;
      if(run.error)stats.errors++;
      for(const t of run.trace){if(t.repeat)stats.repeatViolations++;if(t.proposal.action==="draft")stats.drafts++;else stats.handoffs++;}
    }
-   save("replay-ad-v2",{stats,detail});status.replay=stats;console.log("Meta qualifier replay",JSON.stringify(stats));
+   save("replay-ad-v3",{stats,detail});status.replay=stats;console.log("Meta qualifier replay",JSON.stringify(stats));
   } catch(error) { status.replay.state="failed";console.warn("Meta qualifier replay failed",String(error?.message).slice(0,100)); }
   finally {running=false;}
  }
  async function ready(){
    linked=await verifyAccount();status.accountVerified=linked;
-   if(linked && !modelChecked){
-     modelChecked=true;
+   if(linked && !modelChecking && probeAttempts<3 && status.modelProbe!=="pass"){
+     modelChecking=true;probeAttempts++;
      try {
        const canary=await request({turns:["Kawasaki Z1400 from Joburg to Cape Town"]});
        status.modelProbe=canary.action==="draft"&&canary.asked?.length===1&&canary.asked[0]==="timing"?"pass":"unexpected_draft";
      } catch(error){status.modelProbe=String(error.message).match(/^(?:qualifier_http_\d+|model_[a-z0-9_]+)$/)?.[0]||"failed";}
+     finally {modelChecking=false;}
    }
-   if(linked)retrospective().catch(()=>{});
+   if(linked && status.modelProbe==="pass")retrospective().catch(()=>{});
+
  }
  client.on("ready",()=>void ready().catch(()=>{}));
  client.on("disconnected",()=>{linked=false;status.accountVerified=false;});
  setTimeout(()=>void ready().catch(()=>{}),30000).unref();
+ const probeTimer=setInterval(()=>{if((status.modelProbe==="pass"||probeAttempts>=3)&&linked){clearInterval(probeTimer);return;}void ready().catch(()=>{});},60000);probeTimer.unref();
  function ownerMessage(m){
    if(!linked || !m.fromMe)return;
    const id=wid(m.to)||wid(m.id?.remote);const s=states.get(masks(id));
