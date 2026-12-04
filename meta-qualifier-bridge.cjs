@@ -5,6 +5,7 @@ const cutoff=Date.parse("2026-12-02T04:20:00Z")/1000;
 const replayStart=Date.parse("2026-12-01T00:00:00+02:00")/1000;
 const target="27676260225";
 const folder="/app/.wwebjs_auth/meta-qualifier";
+const templateText="Howsit, thanks for reaching out to Bike Transport South Africa 🇿🇦\n\nIf you would like a quotation for motorcycle transport, please provide:\n\n• Collection location\n• Delivery location\n• Motorcycle make and model";
 const wid=x=>x?._serialized||x?.$1||(typeof x==="string"?x:x?.user&&x?.server?`${x.user}@${x.server}`:"");
 
 function isMetaAd(data) {
@@ -41,7 +42,62 @@ async function replayChat(messages,request) {
  return {trace,error};
 }
 
+function installMetaTemplate({client,env=process.env}) {
+ const status={mode:"live_template",accountVerified:false,sent:0,deduplicated:0,failed:0,ambiguous:0,circuitBlocked:0};
+ const dataFolder=env.META_QUALIFIER_DATA_DIR||folder;
+ const stateFile=`${dataFolder}/template-live.json`;
+ fs.mkdirSync(dataFolder,{recursive:true,mode:0o700});
+ const records=new Map();
+ try {
+  const saved=JSON.parse(fs.readFileSync(stateFile,"utf8"));
+  for(const [key,value] of saved.records||[])if(Date.now()-Number(value.at)<30*86400000)records.set(key,value);
+  Object.assign(status,saved.stats||{});status.mode="live_template";status.accountVerified=false;
+ } catch {}
+ let linked=false;
+ const attempts=[];
+ const persist=()=>{
+  const fresh=Date.now()-30*86400000;
+  for(const [key,value] of records)if(Number(value.at)<fresh)records.delete(key);
+  fs.writeFileSync(`${stateFile}.tmp`,JSON.stringify({stats:status,records:[...records].slice(-500)}),{mode:0o600});
+  fs.renameSync(`${stateFile}.tmp`,stateFile);
+ };
+ async function verifyAccount(){
+  const account=wid(client.info?.wid)||client.info?.wid?.user||"";
+  if(phone(account)===target)return true;
+  if(!client.pupPage || !account.endsWith("@lid") || !client.getContactLidAndPhone)return false;
+  try {
+   const mappings=await client.getContactLidAndPhone([account]);
+   return Array.isArray(mappings)&&mappings.some(m=>wid(m.lid)===account&&phone(wid(m.pn)||m.pn)===target);
+  } catch {return false;}
+ }
+ async function ready(){linked=await verifyAccount();status.accountVerified=linked;}
+ async function incoming(m){
+  const id=wid(m.from);const ts=Number(m.timestamp);
+  if(!linked||m.fromMe||!direct(id)||!Number.isFinite(ts)||ts<cutoff||ts<Date.now()/1000-300||!isMetaAd(m._data))return;
+  const key=masks(id);const msgId=wid(m.id)||m.id?.id;
+  if(!msgId)return;
+  if(records.has(key)){status.deduplicated++;persist();return;}
+  const now=Date.now();while(attempts.length&&attempts[0]<now-600000)attempts.shift();
+  if(attempts.length>=20){records.set(key,{at:now,state:"circuit_blocked",messageId:msgId});status.circuitBlocked++;persist();return;}
+  // Persist the attempt before the external side effect. An ambiguous outcome is never retried automatically.
+  records.set(key,{at:now,state:"attempted",messageId:msgId});attempts.push(now);persist();
+  try {
+   const sent=await client.sendMessage(id,templateText);
+   const sentId=wid(sent?.id)||sent?.id?.id;
+   const state=sentId?"sent":"ambiguous";records.set(key,{at:now,state,messageId:msgId,sentId:sentId||null});
+   if(sentId)status.sent++;else status.ambiguous++;
+  } catch {records.set(key,{at:now,state:"failed",messageId:msgId});status.failed++;}
+  persist();
+ }
+ client.on("ready",()=>void ready().catch(()=>{}));
+ client.on("disconnected",()=>{linked=false;status.accountVerified=false;});
+ client.on("message",m=>{void incoming(m).catch(()=>{status.failed++;try{persist();}catch{}});});
+ setTimeout(()=>void ready().catch(()=>{}),30000).unref();
+ return ()=>status;
+}
+
 function installMetaQualifier({app,client,env=process.env,fetchFn=fetch}) {
+ if(env.META_QUALIFIER_MODE==="live_template")return installMetaTemplate({client,env});
  const status={mode:"shadow",accountVerified:false,modelProbe:"waiting",attribution:"verified_ad_only",replay:{state:"waiting",chats:0,drafts:0,repeatViolations:0,errors:0},shadow:{admitted:0,drafts:0,handoffs:0,ownerStops:0,errors:0}};
  if(env.META_QUALIFIER_MODE!=="shadow" || !env.META_QUALIFIER_TOKEN || !env.META_QUALIFIER_URL) return ()=>({mode:"off"});
  const states=new Map(),timers=new Map();let running=false,linked=false,modelChecking=false,probeAttempts=0;
@@ -181,4 +237,4 @@ function installMetaQualifier({app,client,env=process.env,fetchFn=fetch}) {
  }
  return ()=>status;
 }
-module.exports={isMetaAd,replayChat,installMetaQualifier};
+module.exports={isMetaAd,replayChat,installMetaQualifier,templateText};
