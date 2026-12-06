@@ -1,7 +1,6 @@
 try {require("./patch-whatsapp-media-send");} catch(e) {console.error("WhatsApp media compatibility patch unavailable:",e.message);}
 const { SharedClient, installIngress } = require("./shared-transport");
 const { installBridge } = require("./bridge-server");
-const { routeQuoteRequest } = require("./quote-intake.cjs");
 const express = require("express");
 const { Client, LocalAuth, MessageMedia } = require("whatsapp-web.js");
 const qrcode = require("qrcode-terminal");
@@ -286,11 +285,6 @@ client.on("message", async (message) => {
   try {
     // Ignore messages sent by this WhatsApp account itself
     if (message.fromMe) return;
-    if (await routeQuoteRequest(message, process.env, fetch, async (sender, id) => {
-      const mappings = await client.getContactLidAndPhone([sender, id]);
-      const serialized = value => value?._serialized || value;
-      return mappings.some(({ lid, pn }) => serialized(lid) === sender && serialized(pn) === id);
-    })) return;
 
     // Allowed direct controller
     const ALLOWED_DIRECT_ID =
