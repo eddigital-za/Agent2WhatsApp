@@ -204,7 +204,9 @@ async function getInboundMedia(message) {
       if (!media?.data) throw new Error("event-data fallback returned no data");
       return media;
     } catch (fallbackError) {
-      if (!process.env.ORDER_INTAKE_GROUP_ID || message.from !== process.env.ORDER_INTAKE_GROUP_ID || message.type !== "image") throw fallbackError;
+      const isOrdersGroup = message.from === process.env.ORDER_INTAKE_GROUP_ID;
+      const isSocialsGroup = message.from === "120363405502858156@g.us" && sharedBridge.hasRoute(message.from);
+      if (message.type !== "image" || (!isOrdersGroup && !isSocialsGroup)) throw fallbackError;
       const downloader=require("./orders-photo-download");
       let media;
       try{media=await downloader.downloadPhoto(message._data);}catch(initial){
