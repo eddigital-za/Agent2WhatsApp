@@ -9,6 +9,35 @@ async function resolveDirectRecipient(client, chatId) {
   if (!String(lid).endsWith("@lid")) throw new Error("WhatsApp LID unavailable for direct recipient");
   return String(lid);
 }
+
+async function findRecentGroupTextIds(client, chatId, text, since) {
+  return client.pupPage.evaluate(async ({chatId,text,since})=>{
+    const chat=await window.WWebJS.getChat(chatId,{getAsModel:false});
+    return (chat?.msgs?.getModelsArray()||[])
+      .filter(m=>m.id?.fromMe===true&&m.type==="chat"&&m.body===text&&m.t>=since)
+      .map(m=>m.id._serialized||m.id.$1||m.id.id).filter(Boolean);
+  },{chatId,text,since});
+}
+
+async function sendWithReceipt(client, chatId, message, options, reconcileGroupText) {
+  const since=Math.floor(Date.now()/1000)-5;
+  const previous=reconcileGroupText
+    ? await findRecentGroupTextIds(client,chatId,message,since).catch(()=>null)
+    : null;
+  const sent=await client.sendMessage(chatId,message,{...options,waitUntilMsgSent:true});
+  const messageId=sent?.id?._serialized||sent?.id?.$1||sent?.id?.id;
+  if(messageId)return messageId;
+  if(previous){
+    for(const delay of [0,250,750]){
+      if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+      const current=await findRecentGroupTextIds(client,chatId,message,since);
+      const added=current.filter(id=>!previous.includes(id));
+      if(added.length===1)return added[0];
+      if(added.length>1)break;
+    }
+  }
+  throw new Error("WhatsApp did not return an outbound receipt");
+}
 function installBridge(app,client,MessageMedia) {
   const safety = installOutboundSafety(client);
   app.get("/bridge/safety",auth,(_req,res)=>res.json(safety.status()));
@@ -87,9 +116,8 @@ function installBridge(app,client,MessageMedia) {
       if(media&&(!media.mimetype||typeof media.data!=="string"))return res.status(400).json({error:"Invalid media"});
       const message=media?new MessageMedia(media.mimetype,media.data,media.filename):text;
       const targetChatId=await resolveDirectRecipient(client,chatId);
-      const sent=await client.sendMessage(targetChatId,message,{...(options||{}),waitUntilMsgSent:true});
-      const messageId=sent?.id?._serialized||sent?.id?.$1||sent?.id?.id||"";
-      if(!messageId)throw new Error("WhatsApp did not return an outbound receipt");
+      const reconcileGroupText=!media&&typeof text==="string"&&chatId==="120363405502858156@g.us"&&routes.has(chatId);
+      const messageId=await sendWithReceipt(client,targetChatId,message,options,reconcileGroupText);
       res.json({success:true,id:{_serialized:messageId}});
     }catch(e){console.error("Shared outbound failed:",e.message);res.status(500).json({error:"Send outcome requires reconciliation"});}
   });
@@ -167,5 +195,5 @@ async function serializeMessage(message,downloadMedia,client) {
   return payload;
 }
 
-module.exports={installBridge,serializeMessage,resolveDirectRecipient};
+module.exports={installBridge,serializeMessage,resolveDirectRecipient,sendWithReceipt};
 
