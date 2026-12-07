@@ -331,15 +331,17 @@ client.on("message", async (message) => {
       return;
     }
 
-    if (!message.hasMedia && pending && /^(edit|change|revise|rewrite)(:|\s|$)/i.test(command)) {
+    const explicitEdit = /^(edit|change|revise|rewrite)(:|\s|$)/i.test(command);
+    const naturalEdit = /^(?:please\s+)?(?:remove|drop|replace|shorten|reword|split|break up|make it|add|keep|use|no more)\b/i.test(command);
+    if (!message.hasMedia && pending?.chatId === message.from && (explicitEdit || naturalEdit)) {
       if (pending.status === "publishing") {
         await client.sendMessage(message.from, "Publishing is already in progress, so this draft can no longer be edited.");
         return;
       }
 
-      const editInstruction = incomingText
-        .replace(/^(edit|change|revise|rewrite)\s*:?\s*/i, "")
-        .trim();
+      const editInstruction = explicitEdit
+        ? incomingText.replace(/^(edit|change|revise|rewrite)\s*:?\s*/i, "").trim()
+        : incomingText;
 
       if (!editInstruction) {
         await client.sendMessage(
@@ -351,6 +353,10 @@ client.on("message", async (message) => {
 
       console.log("Edit received for pending social draft");
       const imageUrl = ensurePendingImageUrl(pending);
+      if (!imageUrl || (!pending.mediaData && pending.mediaFilename && !fs.existsSync(path.join(MEDIA_DIR, path.basename(pending.mediaFilename))))) {
+        await client.sendMessage(message.from, "Please resend the original photo with your caption instructions so I can revise the draft.");
+        return;
+      }
       const editPayload = {
         from: message.from,
         phone: message.from.replace("@c.us", ""),
@@ -490,15 +496,21 @@ app.post("/send", async (req, res) => {
     else return res.status(400).send({ error: "Either phone or chatId is required" });
 
     const finalImageUrl = imageUrl || mediaUrl || null;
+    const outgoingText = saveDraft ? text.replace(/\s*—\s*/g, ", ") : text;
 
     if (saveDraft || finalImageUrl) {
+      const sourceFilename = mediaFilename && path.basename(mediaFilename);
+      const sourceFile = sourceFilename && path.join(MEDIA_DIR, sourceFilename);
+      const storedMedia = mediaData || (sourceFile && buildPublicMediaUrl(sourceFilename) === finalImageUrl && fs.existsSync(sourceFile)
+        ? fs.readFileSync(sourceFile).toString("base64")
+        : null);
       savePending({
         chatId: targetChatId,
-        caption: text,
+        caption: outgoingText,
         imageUrl: finalImageUrl,
         mediaType: mediaType || "image/jpeg",
         mediaFilename: mediaFilename || null,
-        mediaData: mediaData || null,
+        mediaData: storedMedia,
         originalContext: originalContext || "",
         createdAt: new Date().toISOString(),
         status: "pending",
@@ -508,9 +520,9 @@ app.post("/send", async (req, res) => {
 
     if (sendImage && finalImageUrl) {
       const media = await MessageMedia.fromUrl(finalImageUrl, { unsafeMime: true });
-      await client.sendMessage(targetChatId, media, { caption: text });
+      await client.sendMessage(targetChatId, media, { caption: outgoingText });
     } else {
-      await client.sendMessage(targetChatId, text);
+      await client.sendMessage(targetChatId, outgoingText);
     }
 
     res.status(200).send({ success: true });
