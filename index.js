@@ -297,7 +297,7 @@ client.on("message", async (message) => {
     const command = incomingText.toLowerCase();
     const pending = loadPending();
 
-    if (!message.hasMedia && pending && /^(approve|approved|post|publish)(\s|$)/i.test(command)) {
+    if (!message.hasMedia && pending?.chatId === message.from && /^(approve|approved|post|publish)(?=\s|[,:.!]|$)/i.test(command)) {
       if (pending.status === "publishing") {
         console.log("Duplicate approval ignored while publishing is already in progress");
         await client.sendMessage(message.from, "Publishing is already in progress.");
