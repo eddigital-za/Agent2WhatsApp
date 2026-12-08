@@ -332,7 +332,7 @@ client.on("message", async (message) => {
     }
 
     const explicitEdit = /^(edit|change|revise|rewrite)(:|\s|$)/i.test(command);
-    const naturalEdit = /^(?:please\s+)?(?:remove|drop|replace|shorten|reword|split|break up|make it|add|keep|use|no more)\b/i.test(command);
+    const naturalEdit = /^(?:please\s+)?(?:remove|drop|replace|shorten|reword|split|break up|make it|add|ad(?=\s+(?:a\s+|an\s+|the\s+)?(?:relevant\s+)?(?:buy[ /-]*sell\s+)?(?:cta|call to action)\b)|keep|use|no more)\b/i.test(command);
     if (!message.hasMedia && pending?.chatId === message.from && (explicitEdit || naturalEdit)) {
       if (pending.status === "publishing") {
         await client.sendMessage(message.from, "Publishing is already in progress, so this draft can no longer be edited.");
