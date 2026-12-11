@@ -55,7 +55,7 @@ function build(input,orders){
   if(origin.length>500||dest.length>500)throw fail('A stop address is too long.');
   const pickId=o.id+':pickup',dropId=o.id+':drop';
   if(item.mode==='aboard'){initial.bikes+=load.bikes;initial.cars+=load.cars;}
-  else stops.push({id:pickId,ref:o.externalId,trip:o.trip,label:o.label,kind:item.mode==='depot'?'Load':'Collect',address:origin,fallback:town(routeParts(o.route)[0],origin),delta:load,eta:item.mode==='collect'||item.mode==='handover'?o.collection:null,requires:[]});
+  else stops.push({id:pickId,ref:o.externalId,trip:o.trip,label:o.label,kind:item.mode==='depot'?'Load':'Collect',address:origin,retained:task==='collect',fallback:town(routeParts(o.route)[0],origin),delta:load,eta:item.mode==='collect'||item.mode==='handover'?o.collection:null,requires:[]});
   if(task!=='collect')stops.push({id:dropId,ref:o.externalId,trip:o.trip,label:o.label,kind:handover?'Handover':'Deliver',address:dest,fallback:town(routeParts(o.route).at(-1),dest),delta:{bikes:-load.bikes,cars:-load.cars},eta:handover?null:o.delivery,requires:item.mode==='aboard'?[]:[pickId]});
   if(o.syncState!=='synced')warnings.push(o.label+': sheet changes need review. This route does not resolve them.');
   if(o.contractor!=='BTSA')warnings.push(o.label+': confirm the selected BTSA leg with the assigned transporter.');
@@ -70,24 +70,37 @@ function windowFor(eta,problem){if(problem.routeOnly||!eta?.date||eta.confidence
 function advance(state,seconds){let t=state.time,drive=state.drive,continuous=state.continuous,day=Math.floor(t/DAY);while(seconds>0){const room=Math.min(8*3600-drive,CLOSE-t%DAY,4*3600-continuous);if(room<=0){if(continuous>=4*3600&&drive<8*3600&&t%DAY+1800<CLOSE){t+=1800;continuous=0;}else{t=(day+1)*DAY+OPEN;drive=continuous=0;day++;}continue;}const take=Math.min(room,seconds);t+=take;drive+=take;continuous+=take;seconds-=take;}return {...state,time:t,drive,continuous};}
 function visit(state,stop,seconds,problem){let next=advance(state,seconds);const [lo,hi]=windowFor(stop.eta,problem);if(next.time<lo){if(Math.floor(lo/DAY)!==Math.floor(next.time/DAY))next.drive=0;next.continuous=lo-next.time>=1800?0:next.continuous;next.time=lo;}if(next.time%DAY<OPEN)next.time=Math.floor(next.time/DAY)*DAY+OPEN;if(next.time%DAY+SERVICE>CLOSE){next.time=(Math.floor(next.time/DAY)+1)*DAY+OPEN;next.drive=next.continuous=0;}if(next.time>hi||next.time>14*DAY)return null;const bikes=next.bikes+stop.delta.bikes,cars=next.cars+stop.delta.cars;if(bikes<0||cars<0||cars>1||bikes>(cars?3:problem.capacity))return null;return {...next,time:next.time+SERVICE,bikes,cars,arrival:next.time};}
 function sequence(problem,matrix){
- const {stops}=problem,n=stops.length;
- if(problem.initial.cars>1||problem.initial.bikes>(problem.initial.cars?3:problem.capacity))throw fail('The starting load exceeds the selected trailer capacity.');
- let beam=[{done:[],time:problem.departure,drive:0,continuous:0,bikes:problem.initial.bikes,cars:problem.initial.cars,index:0,distance:0,visits:[]}];
- for(let depth=0;depth<n;depth++){
-  const next=[];
-  for(const s of beam)for(let i=0;i<n;i++){
-   const stop=stops[i];if(s.done.includes(stop.id)||stop.requires.some(id=>!s.done.includes(id)))continue;
-   if(!depth&&problem.first&&stop.id!==problem.first||depth<n-1&&stop.id===problem.last||depth===n-1&&problem.last&&stop.id!==problem.last)continue;
-   const moved=visit(s,stop,matrix.durations[s.index][i+1],problem);if(!moved)continue;
-   next.push({...moved,done:[...s.done,stop.id],index:i+1,distance:s.distance+matrix.distances[s.index][i+1],visits:[...s.visits,{...stop,at:moved.arrival,bikes:moved.bikes,cars:moved.cars}]});
-  }
-  // Bounded beam, not a guarantee of the global optimum. All selected work
-  // remains mandatory; no order is silently dropped to produce an answer.
-  next.sort((a,b)=>a.time-b.time||a.distance-b.distance);beam=next.slice(0,96);
-  if(!beam.length)throw fail('These selected stops cannot fit the booked times, pinned stops and trailer capacity. Change the run selection or pins; order dates were not changed.',422);
+ const {stops}=problem,n=stops.length,bits=stops.map((_,i)=>1n<<BigInt(i)),retained=stops.filter(s=>s.retained),kept=retained.reduce((a,s)=>({bikes:a.bikes+s.delta.bikes,cars:a.cars+s.delta.cars}),{bikes:0,cars:0});
+ const fits=(bikes,cars)=>bikes>=0&&cars>=0&&cars<=1&&bikes<=(cars?3:problem.capacity);
+ const blocked=(message,reason)=>{console.warn('Selected run search blocked',{reason,stops:n,capacity:problem.capacity,retainedBikes:kept.bikes,retainedCars:kept.cars});return Object.assign(fail(message,422),{planningReason:reason});};
+ if(!fits(problem.initial.bikes,problem.initial.cars))throw blocked('The starting delivery load is '+problem.initial.bikes+' bike spaces'+(problem.initial.cars?' + '+problem.initial.cars+' car':'')+'. The limit is '+(problem.initial.cars?'one car with three bike spaces.':problem.capacity+' bike spaces.'),'starting-load');
+ if(!fits(kept.bikes,kept.cars))throw blocked('The collection-only goods staying aboard until '+problem.finish+' use '+kept.bikes+' bike spaces'+(kept.cars?' + '+kept.cars+' car':'')+'. They exceed '+(kept.cars?'the one-car / three-bike-space limit.':'the '+problem.capacity+'-space trailer.')+' They need separate loads or a larger trailer.','retained-load');
+ const first=stops.find(s=>s.id===problem.first),last=stops.find(s=>s.id===problem.last);
+ if(first?.requires.length)throw blocked('The chosen first stop ('+first.label+') needs an earlier collection or waypoint. Let Dispatch choose the first stop.','first-stop');
+ if(last&&stops.some(s=>s.requires.includes(last.id)))throw blocked('The chosen last stop ('+last.label+') still has a delivery after it. Let Dispatch choose the last stop.','last-stop');
+ const initial={done:[],mask:0n,time:problem.departure,drive:0,continuous:0,bikes:problem.initial.bikes,cars:problem.initial.cars,keptBikes:0,keptCars:0,index:0,distance:0,visits:[]};
+ const move=(s,i)=>{const stop=stops[i],depth=s.done.length;if(s.mask&bits[i]||stop.requires.some(id=>!s.done.includes(id)))return null;
+  if(!depth&&problem.first&&stop.id!==problem.first||depth<n-1&&stop.id===problem.last||depth===n-1&&problem.last&&stop.id!==problem.last)return null;
+  const moved=visit(s,stop,matrix.durations[s.index][i+1],problem);if(!moved)return null;
+  const keptBikes=s.keptBikes+(stop.retained?stop.delta.bikes:0),keptCars=s.keptCars+(stop.retained?stop.delta.cars:0),mask=s.mask|bits[i];
+  // Cargo collected for a later trip cannot be unloaded to make room on this run.
+  if(stops.some((next,j)=>!(mask&bits[j])&&(next.delta.bikes>0||next.delta.cars>0)&&!fits(keptBikes+next.delta.bikes,keptCars+next.delta.cars)))return null;
+  return {...moved,keptBikes,keptCars,mask,done:[...s.done,stop.id],index:i+1,distance:s.distance+matrix.distances[s.index][i+1],visits:[...s.visits,{...stop,at:moved.arrival,bikes:moved.bikes,cars:moved.cars}]};
+ };
+ let beam=[initial];for(let depth=0;depth<n;depth++){const groups=new Map();for(const s of beam)for(let i=0;i<n;i++){const next=move(s,i);if(!next)continue;const key=next.mask+':'+next.index+':'+Math.floor(next.time/DAY),group=groups.get(key)||[];
+   const dominates=(a,b)=>a.time<=b.time&&a.drive<=b.drive&&a.continuous<=b.continuous&&a.distance<=b.distance;
+   if(group.some(v=>dominates(v,next)))continue;groups.set(key,[...group.filter(v=>!dominates(next,v)),next]);}
+  const candidates=[...groups.values()].flat();candidates.sort((a,b)=>a.time-b.time||a.distance-b.distance);beam=candidates.slice(0,96);if(!beam.length)break;
  }
- return beam.map(s=>({...advance(s,matrix.durations[s.index][n+1]),...{visits:s.visits,distance:s.distance+matrix.distances[s.index][n+1]}})).sort((a,b)=>a.time-b.time||a.distance-b.distance)[0];
+ if(!beam.some(s=>s.done.length===n)){
+  // Bounded feasibility fallback; do not confuse a pruned beam with impossibility.
+  const deadline=Date.now()+1500;let nodes=0,found=null;const dead=new Set();
+  const search=s=>{if(s.done.length===n){found=s;return true;}if(++nodes>30000||Date.now()>deadline)return false;const key=s.mask+':'+s.index+':'+s.time+':'+s.drive+':'+s.continuous;if(dead.has(key))return false;
+   const choices=stops.map((_,i)=>move(s,i)).filter(Boolean).sort((a,b)=>{const da=stops[a.index-1].delta,db=stops[b.index-1].delta;return (da.bikes+da.cars<0?0:1)-(db.bikes+db.cars<0?0:1)||a.time-b.time;});for(const next of choices)if(search(next))return true;dead.add(key);return false;};search(initial);if(found)beam=[found];else throw blocked(problem.routeOnly?'The route search could not fit every selected stop within 14 travel days and the current load/pins. The selection is retained; check any fixed first/last stops and the collection-only load.':'The booked dates prevent a complete run with these stops. Choose Plot route and flag date conflicts to review a proposed sequence without changing bookings.','search-exhausted');
+ }
+ return beam.filter(s=>s.done.length===n).map(s=>({...advance(s,matrix.durations[s.index][n+1]),visits:s.visits,distance:s.distance+matrix.distances[s.index][n+1]})).sort((a,b)=>a.time-b.time||a.distance-b.distance)[0];
 }
+
 function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=globalThis.fetch,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  db.exec('CREATE TABLE IF NOT EXISTS dispatch_selected_plans(id TEXT PRIMARY KEY,data TEXT NOT NULL,created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS dispatch_run_areas(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS dispatch_run_geocodes(query TEXT PRIMARY KEY,data TEXT NOT NULL,at INTEGER NOT NULL);');
  let working=false,lastLookup=0;
@@ -121,7 +134,7 @@ function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=glo
   if(issues.length)throw Object.assign(fail('Confirm '+issues.length+' stop location'+(issues.length===1?'':'s')+' below, then retry. Your selected bikes are retained.',422),{locationIssues:issues});
   const coords=locations.map(l=>l.point.join(',')).join(';');const m=await json('https://router.project-osrm.org/table/v1/driving/'+coords+'?annotations=distance,duration&skip_waypoints=true');const count=locations.length;
   if(m.code!=='Ok'||!['distances','durations'].every(k=>Array.isArray(m[k])&&m[k].length===count&&m[k].every(row=>row.length===count&&row.every(v=>Number.isFinite(v)&&v>=0))))throw fail('No complete road matrix was returned. No straight-line route was substituted.',503);
-  if(p.automatic&&!p.initial.cars&&p.initial.bikes>7&&p.capacity===7){p.capacity=12;p.warnings.push('Starting load needs the hired trailer (up to 12 bikes).');}let seq;try{seq=sequence(p,m);}catch(e){if(!p.automatic||p.capacity!==7||e.status!==422)throw e;p.capacity=12;seq=sequence(p,m);p.warnings.push('This proposed load needs the hired trailer (up to 12 bikes). Check the load before confirming.');}const byId=new Map(locations.map(l=>[l.id,l]));const ordered=[locations[0],...seq.visits.map(v=>byId.get(v.id)),locations.at(-1)];
+  if(p.automatic&&!p.initial.cars&&p.initial.bikes>7&&p.capacity===7){p.capacity=12;p.warnings.push('Starting load needs the hired trailer (up to 12 bikes).');}let seq;try{seq=sequence(p,m);}catch(e){if(!p.automatic||p.capacity!==7||e.status!==422)throw e;p.capacity=12;seq=sequence(p,m);p.warnings.push('Proposed with the hired trailer (up to 12 bike spaces). Check the load before confirming.');}const byId=new Map(locations.map(l=>[l.id,l]));const ordered=[locations[0],...seq.visits.map(v=>byId.get(v.id)),locations.at(-1)];
   // The public router accepts ten locations per request. Repeat each chunk's
   // boundary stop; never omit work or remove exclusions to fit that limit.
   let lastRoad=0;
