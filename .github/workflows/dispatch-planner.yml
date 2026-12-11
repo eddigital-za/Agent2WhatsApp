@@ -24,7 +24,11 @@ jobs:
       - run: for test in *.test.js; do node "$test" || exit 1; done
         env:
           PLANNER_PYTHON: python
-      - run: curl -fsSL https://railpack.com/install.sh | bash
+      - run: |
+          curl --retry 3 -fsSL https://railpack.com/install.sh -o "$RUNNER_TEMP/install-railpack.sh"
+          bash "$RUNNER_TEMP/install-railpack.sh"
+        env:
+          RAILPACK_VERSION: '0.46.1'
       - run: docker run --rm --privileged -d --name buildkit moby/buildkit
       - run: railpack build . --name btsa-planner-check
         env:
