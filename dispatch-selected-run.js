@@ -1,7 +1,8 @@
 'use strict';
 const crypto=require('node:crypto');
 const path=require('node:path');
-const {expand,vehicle}=require('./dispatch-runs');
+const {expand,vehicle,routeParts,region,WOODHAVEN,POMONA}=require('./dispatch-runs');
+const {town}=require('./dispatch-locations');
 const DAY=86400,OPEN=6*3600,CLOSE=20*3600,SERVICE=15*60;
 const DEFAULT_AREAS=[{name:'Hillbrow buffer',lon:28.0483333,lat:-26.1880556,radius:1.2}];
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
@@ -20,16 +21,28 @@ function cross(a,b,c){return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);}
 function intersects(a,b,c,d){const on=(a,b,c)=>Math.abs(cross(a,b,c))<1e-10&&c[0]>=Math.min(a[0],b[0])-1e-10&&c[0]<=Math.max(a[0],b[0])+1e-10&&c[1]>=Math.min(a[1],b[1])-1e-10&&c[1]<=Math.max(a[1],b[1])+1e-10;return cross(a,b,c)*cross(a,b,d)<0&&cross(c,d,a)*cross(c,d,b)<0||on(a,b,c)||on(a,b,d)||on(c,d,a)||on(c,d,b);}
 function crosses(points,ring){return points.some(p=>inside(p,ring))||points.slice(1).some((p,i)=>ring.slice(1).some((b,j)=>intersects(points[i],p,ring[j],b)));}
 function areas(input){if(!Array.isArray(input)||input.length>5)throw fail('Use up to five areas to avoid.');return input.map(a=>{const x={name:clean(a.name).slice(0,80),lon:Number(a.lon),lat:Number(a.lat),radius:Number(a.radius)};if(!x.name||!point([x.lon,x.lat])||!Number.isFinite(x.radius)||x.radius<.25||x.radius>3)throw fail('Each area needs a name, South African map centre and radius from 0.25 to 3 km.');return x;});}
+function automaticItem(o,start){
+ const collected=o.actualCollection||['Collected','In Transit'].includes(o.status),legs=o.legs||[],at=[...legs].reverse().find(l=>['At depot','Handed over'].includes(l.status)&&l.to),leg=legs.find(l=>/\bBTSA\b/i.test(l.contractor||'')&&!['Handed over','Delivered','Cancelled'].includes(l.status));
+ const parts=routeParts(o.route),from=region(parts[0],o.collectionAddress),to=region(parts.at(-1),o.deliveryAddress),mixed=/BTSA/i.test(o.contractor||'')&&/Cheetah/i.test(o.contractor||'');
+ let pickup=collected?(at?.to||leg?.from||start):o.collectionAddress,drop=o.deliveryAddress,mode=collected?'depot':'collect',handover=false,assumption='';
+ if(collected&&!at?.to&&!leg?.from)assumption='Already collected: plan loading at '+start+'. Check this is where the bike is now.';
+ if(leg?.handoverAt&&leg.to){drop=leg.to;handover=true;}
+ else if(mixed&&from!==to){if(from!=='Durban'&&from!=='Johannesburg'){pickup=POMONA;mode='depot';assumption='Proposed BTSA loading at Pomona after the partner handover.';}else if(to!=='Durban'&&to!=='Johannesburg'){drop=POMONA;handover=true;assumption='Proposed BTSA handover at Pomona for the partner onward leg.';}}
+ if(!pickup&&parts[0]){pickup=parts[0];assumption+=' Collection street address missing; plan at the recorded town.';}if(!drop&&parts.at(-1)){drop=parts.at(-1);assumption+=' Delivery street address missing; plan at the recorded town.';}
+ const unusual=/\b(quad|tuk\s*tuk)\b/i.test(o.bike||''),load=vehicle(o);return {mode,handover,pickupAddress:pickup,dropAddress:drop,...(!load&&unusual?{space:/quad/i.test(o.bike)?'bike':'car',quantity:/quad/i.test(o.bike)?2*(Number(o.quantity)||1):Number(o.quantity)||1}:{}),assumption:assumption+(unusual?' Vehicle space estimated from the order; check actual trailer fit.':'')};
+}
 function build(input,orders){
  if(!input||!Array.isArray(input.items)||!input.items.length||input.items.length>24)throw fail('Select between one and twenty-four orders per run.');
+ if(input.automatic){const today=new Date(Date.now()+2*3600000).toISOString().slice(0,10),dates=expand(orders).filter(o=>input.items.some(i=>i.id===o.id)).flatMap(o=>{const handover=(o.legs||[]).find(l=>l.handoverAt&&!['Handed over','Delivered','Cancelled'].includes(l.status));return [handover?.handoverAt?.slice(0,10)||o.collection?.date||o.delivery?.date];}).filter(d=>d&&d>=today).sort();const next=new Date(Date.now()+2*3600000+86400000).toISOString().slice(0,10);input={start:WOODHAVEN,finish:WOODHAVEN,capacity:7,departure:(dates[0]||next)+'T03:00',datePolicy:'route',...input};}
  const departure=Date.parse(input.departure+'+02:00');if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(input.departure||'')||!Number.isFinite(departure))throw fail('Choose a departure date and time.');
  const day=input.departure.slice(0,10),midnight=Date.parse(day+'T00:00:00+02:00');
  const capacity=Number(input.capacity);if(![5,7,12].includes(capacity))throw fail('Choose a five, seven or twelve bike trailer.');
  const start=clean(input.start),finish=clean(input.finish);if(!start||!finish||start.length>500||finish.length>500)throw fail('Enter a starting point and finish.');
  const trips=new Map(expand(orders).map(o=>[o.id,o])),seen=new Set(),stops=[],initial={bikes:0,cars:0},warnings=[];
- for(const item of input.items){
+ for(const requested of input.items){let item=requested;
   const o=trips.get(item.id);if(!o||seen.has(item.id))throw fail('Choose each open trip once. Closed or missing orders cannot be routed.');seen.add(item.id);
   if(Number(item.version)!==o.version)throw fail('An order changed. Refresh and review your selection.',409);
+  if(item.auto){item={...item,...automaticItem(o,start)};if(item.assumption)warnings.push(o.label+': '+item.assumption);}
   const load=vehicle({...o,bike:item.space==='car'?'car':item.space==='bike'?'motorcycle':o.bike,quantity:item.quantity??o.quantity});if(!load||load.bikes>12||load.cars>1)throw fail('Confirm vehicle space for '+o.label+'.');
   if(!['collect','aboard','depot','handover'].includes(item.mode))throw fail('Choose how to handle '+o.label+'.');
   if(['collect','handover'].includes(item.mode)&&(o.actualCollection||['Collected','In Transit'].includes(o.status)))throw fail(o.label+' is already collected. Choose Already aboard or Load from depot.');
@@ -39,8 +52,8 @@ function build(input,orders){
   if(origin.length>500||dest.length>500)throw fail('A stop address is too long.');
   const pickId=o.id+':pickup',dropId=o.id+':drop';
   if(item.mode==='aboard'){initial.bikes+=load.bikes;initial.cars+=load.cars;}
-  else stops.push({id:pickId,ref:o.externalId,trip:o.trip,label:o.label,kind:item.mode==='depot'?'Load':'Collect',address:origin,delta:load,eta:item.mode==='collect'||item.mode==='handover'?o.collection:null,requires:[]});
-  stops.push({id:dropId,ref:o.externalId,trip:o.trip,label:o.label,kind:handover?'Handover':'Deliver',address:dest,delta:{bikes:-load.bikes,cars:-load.cars},eta:handover?null:o.delivery,requires:item.mode==='aboard'?[]:[pickId]});
+  else stops.push({id:pickId,ref:o.externalId,trip:o.trip,label:o.label,kind:item.mode==='depot'?'Load':'Collect',address:origin,fallback:town(routeParts(o.route)[0],origin),delta:load,eta:item.mode==='collect'||item.mode==='handover'?o.collection:null,requires:[]});
+  stops.push({id:dropId,ref:o.externalId,trip:o.trip,label:o.label,kind:handover?'Handover':'Deliver',address:dest,fallback:town(routeParts(o.route).at(-1),dest),delta:{bikes:-load.bikes,cars:-load.cars},eta:handover?null:o.delivery,requires:item.mode==='aboard'?[]:[pickId]});
   if(o.syncState!=='synced')warnings.push(o.label+': sheet changes need review. This route does not resolve them.');
   if(o.contractor!=='BTSA')warnings.push(o.label+': confirm the selected BTSA leg with the assigned transporter.');
  }
@@ -48,7 +61,7 @@ function build(input,orders){
  waypoints.forEach((address,i)=>{address=clean(address);if(!address||address.length>500)throw fail('Complete each waypoint.');stops.push({id:'waypoint:'+i,label:address,kind:'Waypoint',address,delta:{bikes:0,cars:0},requires:i?['waypoint:'+(i-1)]:[]});});
  for(const pin of ['first','last'])if(input[pin]&&!stops.some(s=>s.id===input[pin]))throw fail('The pinned '+pin+' stop is no longer selected.');
  if(input.first&&input.first===input.last&&stops.length>1)throw fail('First and last stops must be different.');
- return {routeOnly:input.datePolicy==='route',day,midnight,departure:(departure-midnight)/1000,start,finish,stops,initial,capacity,first:input.first||'',last:input.last||'',warnings,items:input.items};
+ return {automatic:input.automatic===true,routeOnly:input.datePolicy==='route',day,midnight,departure:(departure-midnight)/1000,start,finish,stops,initial,capacity,first:input.first||'',last:input.last||'',warnings,items:input.items};
 }
 function windowFor(eta,problem){if(problem.routeOnly||!eta?.date||eta.confidence!=='confirmed'||eta.precision==='week')return [0,14*DAY];const date=(Date.parse(eta.date+'T00:00:00+02:00')-problem.midnight)/1000;if(!Number.isFinite(date))throw fail('A booked date is invalid.');let lo=0,hi=DAY-1;if(eta.time){const [h,m]=eta.time.split(':').map(Number);lo=hi=h*3600+m*60;}else if(eta.window==='morning')hi=12*3600;else if(eta.window==='afternoon'){lo=12*3600;hi=18*3600;}return [date+lo,date+hi];}
 function advance(state,seconds){let t=state.time,drive=state.drive,continuous=state.continuous,day=Math.floor(t/DAY);while(seconds>0){const room=Math.min(8*3600-drive,CLOSE-t%DAY,4*3600-continuous);if(room<=0){if(continuous>=4*3600&&drive<8*3600&&t%DAY+1800<CLOSE){t+=1800;continuous=0;}else{t=(day+1)*DAY+OPEN;drive=continuous=0;day++;}continue;}const take=Math.min(room,seconds);t+=take;drive+=take;continuous+=take;seconds-=take;}return {...state,time:t,drive,continuous};}
@@ -101,11 +114,11 @@ function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=glo
  async function plan(input){if(!input||!Array.isArray(input.items)||input.items.length>24)throw fail('Select between one and twenty-four orders per run.');if(working)throw fail('Another route is being calculated. Try again shortly.',429);working=true;try{
   const originals=input.items.map(i=>get(String(i.id||'').replace(/:[12]$/,''))).filter(Boolean).map(o=>structuredClone(o));const unique=[...new Map(originals.map(o=>[o.externalId,o])).values()];const p=build(input,unique),zones=areas(input.areas??savedAreas());
   const locations=[{id:'start',label:'Start',address:p.start},...p.stops,{id:'finish',label:'Finish',address:p.finish}];
-  const issues=[],checked=new Map();for(const loc of locations){if(!checked.has(loc.address)){try{checked.set(loc.address,await locate(loc.address));}catch(e){if(!e.locationAddress)throw e;checked.set(loc.address,e);}}const found=checked.get(loc.address);if(found instanceof Error){issues.push({id:loc.id,label:loc.label,kind:loc.kind||loc.label,address:loc.address,candidates:found.candidates});continue;}loc.point=found;const zone=zones.find(z=>inside(loc.point,polygon(z)));if(zone)throw fail(loc.label+' is inside '+zone.name+'. Agree another meeting point or explicitly edit the saved exclusion.',422);}
+  const issues=[],checked=new Map();for(const loc of locations){if(!checked.has(loc.address)){try{checked.set(loc.address,await locate(loc.address));}catch(e){if(!e.locationAddress)throw e;checked.set(loc.address,e);}}let found=checked.get(loc.address);if(found instanceof Error&&p.automatic){let candidate=found.candidates?.[0]?.point;if(!candidate&&loc.fallback){try{candidate=await locate(loc.fallback);}catch(e){if(!e.locationAddress)throw e;candidate=e.candidates?.[0]?.point;}}if(candidate){found=candidate;loc.approximate=true;p.warnings.push(loc.kind+' · '+loc.label+': approximate street/town position. Use the saved address for the final entrance: '+loc.address);}}if(found instanceof Error){issues.push({id:loc.id,label:loc.label,kind:loc.kind||loc.label,address:loc.address,candidates:found.candidates});continue;}loc.point=found;const zone=zones.find(z=>inside(loc.point,polygon(z)));if(zone)throw fail(loc.label+' is inside '+zone.name+'. Agree another meeting point or explicitly edit the saved exclusion.',422);}
   if(issues.length)throw Object.assign(fail('Confirm '+issues.length+' stop location'+(issues.length===1?'':'s')+' below, then retry. Your selected bikes are retained.',422),{locationIssues:issues});
   const coords=locations.map(l=>l.point.join(',')).join(';');const m=await json('https://router.project-osrm.org/table/v1/driving/'+coords+'?annotations=distance,duration&skip_waypoints=true');const count=locations.length;
   if(m.code!=='Ok'||!['distances','durations'].every(k=>Array.isArray(m[k])&&m[k].length===count&&m[k].every(row=>row.length===count&&row.every(v=>Number.isFinite(v)&&v>=0))))throw fail('No complete road matrix was returned. No straight-line route was substituted.',503);
-  const seq=sequence(p,m),byId=new Map(locations.map(l=>[l.id,l]));const ordered=[locations[0],...seq.visits.map(v=>byId.get(v.id)),locations.at(-1)];
+  if(p.automatic&&!p.initial.cars&&p.initial.bikes>7&&p.capacity===7){p.capacity=12;p.warnings.push('Starting load needs the hired trailer (up to 12 bikes).');}let seq;try{seq=sequence(p,m);}catch(e){if(!p.automatic||p.capacity!==7||e.status!==422)throw e;p.capacity=12;seq=sequence(p,m);p.warnings.push('This proposed load needs the hired trailer (up to 12 bikes). Check the load before confirming.');}const byId=new Map(locations.map(l=>[l.id,l]));const ordered=[locations[0],...seq.visits.map(v=>byId.get(v.id)),locations.at(-1)];
   // The public router accepts ten locations per request. Repeat each chunk's
   // boundary stop; never omit work or remove exclusions to fit that limit.
   let lastRoad=0;
