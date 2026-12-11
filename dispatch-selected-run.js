@@ -21,7 +21,7 @@ function intersects(a,b,c,d){const on=(a,b,c)=>Math.abs(cross(a,b,c))<1e-10&&c[0
 function crosses(points,ring){return points.some(p=>inside(p,ring))||points.slice(1).some((p,i)=>ring.slice(1).some((b,j)=>intersects(points[i],p,ring[j],b)));}
 function areas(input){if(!Array.isArray(input)||input.length>5)throw fail('Use up to five areas to avoid.');return input.map(a=>{const x={name:clean(a.name).slice(0,80),lon:Number(a.lon),lat:Number(a.lat),radius:Number(a.radius)};if(!x.name||!point([x.lon,x.lat])||!Number.isFinite(x.radius)||x.radius<.25||x.radius>3)throw fail('Each area needs a name, South African map centre and radius from 0.25 to 3 km.');return x;});}
 function build(input,orders){
- if(!input||!Array.isArray(input.items)||!input.items.length||input.items.length>10)throw fail('Select between one and ten orders per run.');
+ if(!input||!Array.isArray(input.items)||!input.items.length||input.items.length>24)throw fail('Select between one and twenty-four orders per run.');
  const departure=Date.parse(input.departure+'+02:00');if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(input.departure||'')||!Number.isFinite(departure))throw fail('Choose a departure date and time.');
  const day=input.departure.slice(0,10),midnight=Date.parse(day+'T00:00:00+02:00');
  const capacity=Number(input.capacity);if(![5,7,12].includes(capacity))throw fail('Choose a five, seven or twelve bike trailer.');
@@ -89,7 +89,7 @@ function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=glo
   if(exact.slice(1).some(f=>Math.hypot(f.geometry.coordinates[0]-p[0],f.geometry.coordinates[1]-p[1])>.02))throw fail('More than one location matches "'+address+'". Add the town or paste latitude, longitude.',422);
   db.prepare('INSERT OR REPLACE INTO dispatch_run_geocodes VALUES(?,?,?)').run(query,JSON.stringify(p),Date.now());return p;
  }
- async function plan(input){if(!input||!Array.isArray(input.items)||input.items.length>10)throw fail('Select between one and ten orders per run.');if(working)throw fail('Another route is being calculated. Try again shortly.',429);working=true;try{
+ async function plan(input){if(!input||!Array.isArray(input.items)||input.items.length>24)throw fail('Select between one and twenty-four orders per run.');if(working)throw fail('Another route is being calculated. Try again shortly.',429);working=true;try{
   const originals=input.items.map(i=>get(String(i.id||'').replace(/:[12]$/,''))).filter(Boolean).map(o=>structuredClone(o));const unique=[...new Map(originals.map(o=>[o.externalId,o])).values()];const p=build(input,unique),zones=areas(input.areas??savedAreas());
   const locations=[{id:'start',label:'Start',address:p.start},...p.stops,{id:'finish',label:'Finish',address:p.finish}];
   for(const loc of locations){loc.point=await locate(loc.address);const zone=zones.find(z=>inside(loc.point,polygon(z)));if(zone)throw fail(loc.label+' is inside '+zone.name+'. Agree another meeting point or explicitly edit the saved exclusion.',422);}

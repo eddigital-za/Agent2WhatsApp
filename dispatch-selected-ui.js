@@ -17,7 +17,7 @@ async function openSelectedRun(){
  const nowZA=new Date(Date.now()+2*3600000).toISOString().slice(0,16);
  const departure=label(grid,'Leave at',input(nowZA,'datetime-local'));
  const capacity=label(grid,'Trailer',choose([['5','Own trailer · 5 bikes'],['7','Own trailer · 7 bikes'],['12','Hired trailer · up to 12 bikes']],'7'));
- form.append(node('h3','Orders for this run'),node('p','Select up to ten orders. Stop details can stay closed unless you need to change this run.','sub'));
+ form.append(node('h3','Orders for this run'),node('p','Select up to 24 orders. Stop details can stay closed unless you need to change this run.','sub'));
  const search=label(form,'Find a bike, customer or route',input(''));
  const list=node('div',undefined,'selected-run-orders');form.append(list);
  const rows=[];

@@ -39,8 +39,8 @@ const fetcher=async(url,opts={})=>{seen.push([String(url),opts.body||'']);if(Str
  routeMode='ok';mutate=true;await assert.rejects(service.plan(request()),/changed while routing/);assert.equal(db.prepare('SELECT COUNT(*) n FROM dispatch_selected_plans').get().n,1);
  assert.throws(()=>sequence({...aboard,initial:{bikes:4,cars:1}},matrix),/starting load/);
  await assert.rejects(service.plan({items:'bad'}),/Select/);
- mutate=false;records.get('SLA-1').version=1;for(let i=3;i<=10;i++)records.set('SLA-'+i,order('SLA-'+i));seen=[];
- const large=await service.plan(request({items:Array.from({length:10},(_,i)=>item('SLA-'+(i+1)))}));assert.equal(large.stops.length,20);
- const chunks=seen.filter(c=>c[0].endsWith('/route')).map(c=>JSON.parse(c[1]));assert.equal(chunks.length,3);assert.ok(chunks.every(c=>c.locations.length<=10));assert.deepEqual(chunks[0].locations.at(-1),chunks[1].locations[0]);assert.ok(chunks.every(c=>c.exclude_polygons.length===1));
+ mutate=false;records.get('SLA-1').version=1;for(let i=3;i<=24;i++)records.set('SLA-'+i,order('SLA-'+i));seen=[];
+ const large=await service.plan(request({items:Array.from({length:24},(_,i)=>item('SLA-'+(i+1)))}));assert.equal(large.stops.length,48);
+ const chunks=seen.filter(c=>c[0].endsWith('/route')).map(c=>JSON.parse(c[1]));assert.equal(chunks.length,6);assert.ok(chunks.every(c=>c.locations.length<=10));assert.deepEqual(chunks[0].locations.at(-1),chunks[1].locations[0]);assert.ok(chunks.every(c=>c.exclude_polygons.length===1));
  console.log('PASS: selected orders stay mandatory; pickup precedence, first/last pins, capacity, already-aboard and return handling, authenticated routes, exclusion forwarding and crossing rejection, stale-order guard, saved runs and no order writes. Synthetic data only.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
