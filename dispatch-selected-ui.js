@@ -32,21 +32,22 @@ async function openSelectedRun(){
   const stopDetails=node('details');stopDetails.append(node('summary','Stop locations and vehicle space'));fields.append(stopDetails);
   const origin=label(stopDetails,'Collect / load from (address or latitude, longitude)',input(o.collectionAddress));
   const dest=label(stopDetails,'Deliver / hand over at (address or latitude, longitude)',input(o.deliveryAddress));
+  const handover=input('','checkbox');label(stopDetails,'End this leg at a handover depot',handover);handover.onchange=()=>{if(handover.checked)dest.value='Cheetah Express Depot, Pomona, Kempton Park';updatePins();};
   const space=label(stopDetails,'Vehicle space',choose([['','Use order details'],['bike','Bike'],['car','Car (maximum one car + three bikes)']],''));
   const qty=label(stopDetails,'Quantity',input(o.quantity||'1','number'));qty.min='1';qty.max='12';
   const hint=node('p',undefined,'sub');fields.append(hint);
   function reset(){const t=trip.value==='2'?{...o,...o.returnTrip,actualCollection:o.returnTrip.actualCollection||null,collectionAddress:o.returnTrip.collectionAddress||o.deliveryAddress,deliveryAddress:o.returnTrip.deliveryAddress||o.collectionAddress}:o;const collected=t.actualCollection||['Collected','In Transit'].includes(t.status);mode.value=collected?'depot':'collect';origin.value=collected?'':t.collectionAddress||'';dest.value=t.deliveryAddress||'';stopDetails.open=!!collected;hint.textContent=collected?'Choose Already aboard, or enter where the bike is now. Its original collection will not be repeated.':'';origin.parentElement.hidden=false;updatePins();}
-  mode.onchange=()=>{origin.parentElement.hidden=mode.value==='aboard';if(mode.value==='handover')dest.value='Cheetah Express Depot, Pomona, Kempton Park';else{const t=trip.value==='2'?o.returnTrip:o;dest.value=t.deliveryAddress||(trip.value==='2'?o.collectionAddress:o.deliveryAddress)||'';}updatePins();};
+  mode.onchange=()=>{origin.parentElement.hidden=mode.value==='aboard';if(mode.value==='handover'){handover.checked=true;dest.value='Cheetah Express Depot, Pomona, Kempton Park';}else if(!handover.checked){const t=trip.value==='2'?o.returnTrip:o;dest.value=t.deliveryAddress||(trip.value==='2'?o.collectionAddress:o.deliveryAddress)||'';}updatePins();};
   trip.onchange=reset;
   check.onchange=()=>{fields.hidden=!check.checked;updatePins();};
-  list.append(row);rows.push({o,row,check,trip,mode,origin,dest,space,qty,reset});
+  list.append(row);rows.push({o,row,check,trip,mode,origin,dest,space,qty,handover,reset});
  }
  search.oninput=()=>{const q=search.value.trim().toLowerCase();for(const r of rows)r.row.hidden=!r.check.checked&&!([r.o.bike,r.o.clientName,r.o.route].join(' ').toLowerCase().includes(q));};
  const pins=node('div',undefined,'selected-run-grid');form.append(pins);
  const first=label(pins,'First stop (optional)',choose([['','Let Dispatch choose']],''));
  const last=label(pins,'Last stop (optional)',choose([['','Let Dispatch choose']],''));
  const via=label(form,'Waypoints in order (one address or latitude, longitude per line)',node('textarea'));via.rows=2;via.placeholder='For example: Cheetah Express Depot, Pomona';via.oninput=()=>updatePins();
- function updatePins(){if(typeof first==='undefined')return;const pairs=[['','Let Dispatch choose']];for(const r of rows.filter(r=>r.check.checked)){const id=r.o.externalId+':'+r.trip.value,name=r.o.bike+' · '+r.o.clientName;if(r.mode.value!=='aboard')pairs.push([id+':pickup',(r.mode.value==='depot'?'Load ':'Collect ')+name]);pairs.push([id+':drop',(r.mode.value==='handover'?'Handover ':'Deliver ')+name]);}via.value.split('\n').map(s=>s.trim()).filter(Boolean).forEach((s,i)=>pairs.push(['waypoint:'+i,'Via '+s]));for(const select of [first,last]){const old=select.value;select.replaceChildren();for(const [v,t] of pairs){const opt=node('option',t);opt.value=v;select.append(opt);}select.value=pairs.some(p=>p[0]===old)?old:'';}}
+ function updatePins(){if(typeof first==='undefined')return;const pairs=[['','Let Dispatch choose']];for(const r of rows.filter(r=>r.check.checked)){const id=r.o.externalId+':'+r.trip.value,name=r.o.bike+' · '+r.o.clientName;if(r.mode.value!=='aboard')pairs.push([id+':pickup',(r.mode.value==='depot'?'Load ':'Collect ')+name]);pairs.push([id+':drop',(r.mode.value==='handover'||r.handover.checked?'Handover ':'Deliver ')+name]);}via.value.split('\n').map(s=>s.trim()).filter(Boolean).forEach((s,i)=>pairs.push(['waypoint:'+i,'Via '+s]));for(const select of [first,last]){const old=select.value;select.replaceChildren();for(const [v,t] of pairs){const opt=node('option',t);opt.value=v;select.append(opt);}select.value=pairs.some(p=>p[0]===old)?old:'';}}
  const avoid=node('details',undefined,'order-panel');avoid.append(node('summary','Areas to avoid'));form.append(avoid);
  avoid.append(node('p','Saved buffers are route exclusions, not live risk ratings. A stop inside one needs a different meeting point.','sub'));
  const zoneRows=[];
@@ -55,20 +56,20 @@ async function openSelectedRun(){
  const saveAreas=node('button','Save areas');saveAreas.type='button';avoid.append(saveAreas);
  function readAreas(){return zoneRows.filter(z=>!z.remove.checked).map(z=>{const [lat,lon]=z.centre.value.split(',').map(Number);return {name:z.name.value,lat,lon,radius:Number(z.radius.value)};});}
  saveAreas.onclick=async()=>{try{await api('/dispatch/run-areas',{areas:readAreas()});status.textContent='Areas saved for future runs.';}catch(e){status.textContent=e.message;}};
- form.append(node('p','Planning sends the entered addresses to Photon and road coordinates to OSRM / Valhalla. No customer names or phone numbers are sent.','sub'));
+ form.append(node('p','Planning sends only the entered location text and route coordinates to Photon, OSRM and Valhalla.','sub'));
  const submit=node('button','Plan this run','primary');form.append(submit,status);
  const previous=node('details',undefined,'order-panel');previous.append(node('summary','Recent runs'));root.append(previous);
  try{const saved=await api('/dispatch/selected-runs');saved.areas.forEach(addZone);for(const p of saved.plans){const b=node('button',new Date(p.createdAt).toLocaleDateString()+' · '+p.stops+' stops · '+Math.round(p.km)+' km');b.type='button';b.onclick=async()=>{try{showSelectedRun(await api('/dispatch/selected-runs/'+p.id),root);}catch(e){status.textContent=e.message;}};previous.append(b);}}catch(e){status.textContent=e.message;submit.disabled=true;}
  for(const r of rows)r.reset();updatePins();
  form.onsubmit=async e=>{e.preventDefault();submit.disabled=true;status.textContent='Locating stops, arranging your load and checking the road route. New addresses can take a minute.';try{
-  const items=rows.filter(r=>r.check.checked).map(r=>({id:r.o.externalId+':'+r.trip.value,version:r.o.version,mode:r.mode.value,pickupAddress:r.origin.value,dropAddress:r.dest.value,space:r.space.value,quantity:Number(r.qty.value)}));
+  const items=rows.filter(r=>r.check.checked).map(r=>({id:r.o.externalId+':'+r.trip.value,version:r.o.version,mode:r.mode.value,handover:r.handover.checked,pickupAddress:r.origin.value,dropAddress:r.dest.value,space:r.space.value,quantity:Number(r.qty.value)}));
   const result=await api('/dispatch/selected-runs',{items,start:start.value,finish:finish.value,departure:departure.value,capacity:Number(capacity.value),first:first.value,last:last.value,waypoints:via.value.split('\n').map(s=>s.trim()).filter(Boolean),areas:readAreas()});showSelectedRun(result,root);status.textContent='Run calculated and saved. All selected orders are included.';
  }catch(error){status.textContent=error.message;}finally{submit.disabled=false;}};
 }
 function showSelectedRun(run,root){
  root.querySelector('.selected-run-result')?.remove();const box=node('section',undefined,'selected-run-result');root.prepend(box);
  box.append(node('h2','Your planned run'),node('p',Math.round(run.km)+' road km · '+run.driveHours.toFixed(1)+' driving hours · '+run.stops.length+' stops','plan-combine'));
- if(run.stale)box.append(node('p','An order changed after this run was calculated. Recalculate before using it.','plan-problem'));
+ if(run.stale)box.append(node('p','Orders or saved exclusion settings differ from this run. Review the buffers and recalculate before using it.','plan-problem'));
  box.append(node('p',run.zones.length?'Excluded: '+run.zones.map(z=>z.name).join(', '):'No area exclusions selected.','sub'));
  const map=node('div');map.className='selected-route-map';box.append(map);drawSelectedMap(map,run);
  const time=v=>new Intl.DateTimeFormat('en-ZA',{timeZone:'Africa/Johannesburg',weekday:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(v));

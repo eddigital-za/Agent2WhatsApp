@@ -18,6 +18,7 @@ assert.throws(()=>build(request({items:[item('SLA-1',{version:0})]}),[...records
 assert.throws(()=>build(request({items:[item('SLA-1')]}),[order('SLA-1',{status:'Collected'})]),/already collected/);
 assert.throws(()=>build(request({items:[item('SLA-1',{mode:'depot',pickupAddress:''})]}),[order('SLA-1',{status:'Collected'})]),/Complete the loading/);
 const aboard=build(request({items:[item('SLA-1',{mode:'aboard'})]}),[order('SLA-1',{status:'Collected'})]);assert.equal(aboard.stops.length,1);assert.equal(aboard.initial.bikes,1);
+const transfer=build(request({items:[item('SLA-1',{mode:'aboard',handover:true,dropAddress:c})]}),[order('SLA-1',{status:'Collected'})]);assert.equal(transfer.stops.length,1);assert.equal(transfer.stops[0].kind,'Handover');
 const back=build(request({items:[{id:'SLA-1:2',version:1,mode:'collect'}]}),[order('SLA-1',{status:'Delivered',returnTrip:{status:'New Order'}})]);assert.equal(back.stops[0].address,c);assert.equal(back.stops[1].address,b);
 const ring=polygon(DEFAULT_AREAS[0]);assert.ok(crosses([[28,-26.188],[28.1,-26.188]],ring));assert.equal(crosses([[31,-29],[31.1,-29]],ring),false);
 const encode=points=>{let lat=0,lon=0,out='';for(const p of points){for(const [v,old] of [[Math.round(p[1]*1e6),lat],[Math.round(p[0]*1e6),lon]]){let n=v-old;n=n<0?~(n<<1):n<<1;while(n>=32){out+=String.fromCharCode((32|(n&31))+63);n>>=5;}out+=String.fromCharCode(n+63);}lat=Math.round(p[1]*1e6);lon=Math.round(p[0]*1e6);}return out;};

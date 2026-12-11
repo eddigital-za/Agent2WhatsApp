@@ -32,14 +32,15 @@ function build(input,orders){
   if(Number(item.version)!==o.version)throw fail('An order changed. Refresh and review your selection.',409);
   const load=vehicle({...o,bike:item.space==='car'?'car':item.space==='bike'?'motorcycle':o.bike,quantity:item.quantity??o.quantity});if(!load||load.bikes>12||load.cars>1)throw fail('Confirm vehicle space for '+o.label+'.');
   if(!['collect','aboard','depot','handover'].includes(item.mode))throw fail('Choose how to handle '+o.label+'.');
-  if(item.mode==='collect'&&(o.actualCollection||['Collected','In Transit'].includes(o.status)))throw fail(o.label+' is already collected. Choose Already aboard or Load from depot.');
-  const dest=clean(item.mode==='handover'?item.dropAddress:item.dropAddress||o.deliveryAddress),origin=clean(item.mode==='depot'?item.pickupAddress:item.pickupAddress||o.collectionAddress);
+  if(['collect','handover'].includes(item.mode)&&(o.actualCollection||['Collected','In Transit'].includes(o.status)))throw fail(o.label+' is already collected. Choose Already aboard or Load from depot.');
+  const handover=item.handover===true||item.mode==='handover';
+  const dest=clean(handover?item.dropAddress:item.dropAddress||o.deliveryAddress),origin=clean(item.mode==='depot'?item.pickupAddress:item.pickupAddress||o.collectionAddress);
   if(!dest||item.mode!=='aboard'&&!origin)throw fail('Complete the loading and destination locations for '+o.label+'.');
   if(origin.length>500||dest.length>500)throw fail('A stop address is too long.');
   const pickId=o.id+':pickup',dropId=o.id+':drop';
   if(item.mode==='aboard'){initial.bikes+=load.bikes;initial.cars+=load.cars;}
   else stops.push({id:pickId,ref:o.externalId,trip:o.trip,label:o.label,kind:item.mode==='depot'?'Load':'Collect',address:origin,delta:load,eta:item.mode==='collect'||item.mode==='handover'?o.collection:null,requires:[]});
-  stops.push({id:dropId,ref:o.externalId,trip:o.trip,label:o.label,kind:item.mode==='handover'?'Handover':'Deliver',address:dest,delta:{bikes:-load.bikes,cars:-load.cars},eta:item.mode==='handover'?null:o.delivery,requires:item.mode==='aboard'?[]:[pickId]});
+  stops.push({id:dropId,ref:o.externalId,trip:o.trip,label:o.label,kind:handover?'Handover':'Deliver',address:dest,delta:{bikes:-load.bikes,cars:-load.cars},eta:handover?null:o.delivery,requires:item.mode==='aboard'?[]:[pickId]});
   if(o.syncState!=='synced')warnings.push(o.label+': sheet changes need review. This route does not resolve them.');
   if(o.contractor!=='BTSA')warnings.push(o.label+': confirm the selected BTSA leg with the assigned transporter.');
  }
@@ -116,12 +117,12 @@ function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=glo
   }
   if(unique.some(o=>get(o.externalId)?.version!==o.version))throw fail('An order changed while routing. Refresh and recalculate.',409);
   const id=crypto.randomUUID(),result={id,createdAt:now(),departure:new Date(p.midnight+p.departure*1000).toISOString(),finishAt:new Date(p.midnight+state.time*1000).toISOString(),start:locations[0],finish:locations.at(-1),stops:visits,geometry,directions,zones,capacity:p.capacity,initial:p.initial,km:trip.summary.length,driveHours:trip.summary.time/3600,warnings:[...p.warnings,'Arrival estimates include service stops and driving breaks; live traffic is not included.','Route uses your saved exclusions, not a live crime-risk feed.'],source:unique.map(o=>({ref:o.externalId,version:o.version})),attribution:'© OpenStreetMap contributors · Photon · Valhalla',ordering:'Bounded stop-sequence search using road times; final route checked against exclusion areas.'};
-  db.prepare('INSERT INTO dispatch_selected_plans VALUES(?,?,?)').run(id,JSON.stringify(result),now());db.prepare('DELETE FROM dispatch_selected_plans WHERE id NOT IN (SELECT id FROM dispatch_selected_plans ORDER BY created_at DESC LIMIT 20)').run();return result;
+  db.prepare('INSERT INTO dispatch_selected_plans VALUES(?,?,?)').run(id,JSON.stringify(result),now());return result;
  }finally{working=false;}}
  function install(app,auth){const route=(method,url,handler)=>app[method](url,auth,async(req,res)=>{res.set?.('Cache-Control','no-store');try{res.json(await handler(req));}catch(e){res.status(e.status||500).json({error:e.message});}});
   app.get('/dispatch-selected-ui.js',(req,res)=>res.sendFile(path.join(__dirname,'dispatch-selected-ui.js')));
   route('get','/dispatch/selected-runs',()=>({areas:savedAreas(),plans:db.prepare('SELECT id,data,created_at FROM dispatch_selected_plans ORDER BY created_at DESC LIMIT 5').all().map(r=>{const p=JSON.parse(r.data);return {id:r.id,createdAt:r.created_at,km:p.km,stops:p.stops.length};})}));
-  route('get','/dispatch/selected-runs/:id',req=>{const row=db.prepare('SELECT data FROM dispatch_selected_plans WHERE id=?').get(req.params.id);if(!row)throw fail('Run not found.',404);const p=JSON.parse(row.data);return {...p,stale:p.source.some(o=>get(o.ref)?.version!==o.version)};});
+  route('get','/dispatch/selected-runs/:id',req=>{const row=db.prepare('SELECT data FROM dispatch_selected_plans WHERE id=?').get(req.params.id);if(!row)throw fail('Run not found.',404);const p=JSON.parse(row.data);return {...p,stale:p.source.some(o=>get(o.ref)?.version!==o.version)||JSON.stringify(areas(savedAreas()))!==JSON.stringify(p.zones)};});
   route('post','/dispatch/selected-runs',req=>plan(req.body));
   route('post','/dispatch/run-areas',req=>{const zones=areas(req.body.areas);db.prepare('INSERT OR REPLACE INTO dispatch_run_areas VALUES(1,?)').run(JSON.stringify(zones));return {areas:zones};});
  }
