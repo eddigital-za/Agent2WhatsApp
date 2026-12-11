@@ -6,13 +6,13 @@ function selectedRunBanner(panel){
 }
 async function openSelectedRun(){
  workspacePanel('Plan a run','This creates a route only. It does not change order dates or send customer messages.');
- const root=$('orderExtras'),form=node('form');form.className='selected-run-form';root.append(form);
+ const root=$('orderExtras'),form=node('form');form.className='selected-run-form';form.noValidate=true;root.append(form);
  const status=node('p',undefined,'result');status.setAttribute('role','status');
  const label=(parent,title,input)=>{const l=node('label',title);l.className='selected-field';l.append(input);parent.append(l);return input;};
  const input=(value,type='text')=>{const e=node('input');e.type=type;e.value=value||'';return e;};
  const choose=(pairs,value)=>{const e=node('select');for(const [v,t] of pairs){const opt=node('option',t);opt.value=v;e.append(opt);}e.value=value;return e;};
  const grid=node('div',undefined,'selected-run-grid');form.append(grid);
- let defaults={};try{defaults=JSON.parse(localStorage.getItem('btsa.run.locations')||'{}');}catch{}
+ let defaults={};try{defaults=JSON.parse(localStorage.getItem('btsa.run.locations')||'{}')||{};}catch{}
  const start=label(grid,'Start location',input(defaults.start||'Woodhaven, Durban'));
  const finish=label(grid,'Finish location',input(defaults.finish||'Woodhaven, Durban'));
  const nowZA=new Date(Date.now()+2*3600000).toISOString().slice(0,16);
@@ -52,7 +52,7 @@ async function openSelectedRun(){
  const avoid=node('details',undefined,'order-panel');avoid.append(node('summary','Areas to avoid'));form.append(avoid);
  avoid.append(node('p','Saved buffers are route exclusions, not live risk ratings. A stop inside one needs a different meeting point.','sub'));
  const zoneRows=[];
- function addZone(z){const row=node('div',undefined,'selected-zone');const name=label(row,'Area name',input(z.name)),centre=label(row,'Centre: latitude, longitude',input(z.lat+', '+z.lon)),radius=label(row,'Radius (km)',input(z.radius,'number'));radius.min='.25';radius.max='3';radius.step='.25';const remove=input('','checkbox');label(row,'Remove this area',remove);avoid.append(row);zoneRows.push({name,centre,radius,remove});}
+ function addZone(z){const row=node('div',undefined,'selected-zone');const name=label(row,'Area name',input(z.name)),centre=label(row,'Centre: latitude, longitude',input(z.lat+', '+z.lon)),radius=label(row,'Radius (km)',input(z.radius,'number'));radius.min='.25';radius.max='3';radius.step='.05';const remove=input('','checkbox');label(row,'Remove this area',remove);avoid.append(row);zoneRows.push({name,centre,radius,remove});}
  const add=node('button','Add area');add.type='button';add.onclick=()=>addZone({name:'New area',lat:'',lon:'',radius:1});avoid.append(add);
  const saveAreas=node('button','Save areas');saveAreas.type='button';avoid.append(saveAreas);
  function readAreas(){return zoneRows.filter(z=>!z.remove.checked).map(z=>{const [lat,lon]=z.centre.value.split(',').map(Number);return {name:z.name.value,lat,lon,radius:Number(z.radius.value)};});}

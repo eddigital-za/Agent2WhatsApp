@@ -16,7 +16,7 @@ vm.runInContext(fs.readFileSync('dispatch-selected-ui.js','utf8'),context);
 (async()=>{
  await vm.runInContext('openSelectedRun()',context);
  const root=$('orderExtras'),form=walk(root).find(e=>e.tag==='form'),find=(label)=>walk(form).find(e=>e.tag==='label'&&e.textContent===label)?.children[0];
- assert.ok(form);assert.equal(find('What happens on this run?').value,'collect');
+ assert.ok(form);assert.equal(form.noValidate,true,'Unselected hidden order fields must not block submission; the server validates selected inputs');assert.equal(find('What happens on this run?').value,'collect');
  find('Start location').value='-29.859, 31.026';find('Finish location').value='-29.859, 31.026';
  find('First stop (optional)').value='SLA-1:1:pickup';find('Last stop (optional)').value='SLA-1:1:drop';
  find('Leave at').value='2027-05-03T08:00';
