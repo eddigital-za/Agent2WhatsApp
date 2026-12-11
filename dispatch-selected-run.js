@@ -78,7 +78,7 @@ function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=glo
  const savedAreas=()=>{const row=db.prepare('SELECT data FROM dispatch_run_areas WHERE id=1').get();return row?JSON.parse(row.data):DEFAULT_AREAS;};
  async function json(url,options={}){
   const host=new URL(url).hostname,service=host.includes('photon')?'Address lookup (Photon)':host.includes('osrm')?'Road travel times (OSRM)':'Avoidance-aware routing (Valhalla)';
-  for(let attempt=0;attempt<2;attempt++){let status=0;try{const r=await fetcher(url,{...options,signal:AbortSignal.timeout(15000),headers:{'User-Agent':'BTSA-Dispatch/selected-run','Content-Type':'application/json',...options.headers}});status=r.status||0;let body;try{body=await r.json();}catch{throw Error('Invalid map response');}if(!r.ok){if(/circumference.*exclude_polygons/i.test(body.error||''))throw fail('The area buffers are too large for this route service. Reduce their radii and try again.',422);if(status>=400&&status<500&&status!==429)throw fail(service+' rejected this route request (HTTP '+status+'). Your selected bikes are retained.',503);throw Error('Map response failed');}return body;}catch(e){if(e.status)throw e;console.warn('Selected run map request failed',{service,status,code:e.cause?.code||e.name,attempt:attempt+1});if(!attempt){await sleep(1200);continue;}throw fail(service+' is unavailable after retrying'+(status?' (HTTP '+status+')':'')+'. Your selected bikes are retained. Try this run again shortly.',503);}}
+  for(let attempt=0;attempt<2;attempt++){let status=0;try{const r=await fetcher(url,{...options,signal:AbortSignal.timeout(15000),headers:{'User-Agent':'BTSA-Dispatch/selected-run','Content-Type':'application/json',...options.headers}});status=r.status||0;let body;try{body=await r.json();}catch{throw Error('Invalid map response');}if(!r.ok){if(/circumference.*exclude_polygons/i.test(body.error||''))throw fail('The area buffers are too large for this route service. Reduce their radii and try again.',422);if(body.error_code===154)throw Object.assign(fail('Road section exceeds the provider distance limit.',422),{splitRoad:true});if(status>=400&&status<500&&status!==429)throw fail(service+' rejected this route request (HTTP '+status+'). Your selected bikes are retained.',503);throw Error('Map response failed');}return body;}catch(e){if(e.status)throw e;console.warn('Selected run map request failed',{service,status,code:e.cause?.code||e.name,attempt:attempt+1});if(!attempt){await sleep(1200);continue;}throw fail(service+' is unavailable after retrying'+(status?' (HTTP '+status+')':'')+'. Your selected bikes are retained. Try this run again shortly.',503);}}
  }
 
  async function locate(address){
@@ -108,14 +108,25 @@ function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=glo
   const seq=sequence(p,m),byId=new Map(locations.map(l=>[l.id,l]));const ordered=[locations[0],...seq.visits.map(v=>byId.get(v.id)),locations.at(-1)];
   // The public router accepts ten locations per request. Repeat each chunk's
   // boundary stop; never omit work or remove exclusions to fit that limit.
-  const trip={legs:[],summary:{length:0,time:0}};
-  for(let start=0;start<ordered.length-1;start+=9){
-   if(start)await sleep(1100);
-   const part=ordered.slice(start,start+10);
-   const response=await json((process.env.DISPATCH_RUN_ROUTER_URL||'https://valhalla1.openstreetmap.de').replace(/\/$/,'')+'/route',{method:'POST',body:JSON.stringify({locations:part.map(l=>({lon:l.point[0],lat:l.point[1],type:'break'})),costing:'auto',exclude_polygons:zones.map(polygon),shape_format:'geojson',units:'kilometers',language:'en-US'})});
-   const t=response.trip;if(t?.status!==0||t.legs?.length!==part.length-1||!Number.isFinite(t.summary?.length)||t.summary.length<0||!Number.isFinite(t.summary?.time)||t.summary.time<0)throw fail('The exclusion-aware road route could not be calculated.',503);
-   trip.legs.push(...t.legs);trip.summary.length+=t.summary.length;trip.summary.time+=t.summary.time;
+  let lastRoad=0;
+  async function roadSection(part,depth=0){
+   if(depth>8)throw fail('The road service could not split this long leg into workable sections.',503);
+   await sleep(Math.max(0,1100-(Date.now()-lastRoad)));lastRoad=Date.now();
+   try{const response=await json((process.env.DISPATCH_RUN_ROUTER_URL||'https://valhalla1.openstreetmap.de').replace(/\/$/,'')+'/route',{method:'POST',body:JSON.stringify({locations:part.map(l=>({lon:l.point[0],lat:l.point[1],type:'break'})),costing:'auto',exclude_polygons:zones.map(polygon),shape_format:'geojson',units:'kilometers',language:'en-US'})});
+    const t=response.trip;if(t?.status!==0||t.legs?.length!==part.length-1||!Number.isFinite(t.summary?.length)||t.summary.length<0||!Number.isFinite(t.summary?.time)||t.summary.time<0)throw fail('The exclusion-aware road route could not be calculated.',503);return t;
+   }catch(e){if(!e.splitRoad)throw e;
+    let middle,single=part.length===2;
+    if(single){const coords=part.map(p=>p.point.join(',')).join(';'),baseline=await json('https://router.project-osrm.org/route/v1/driving/'+coords+'?overview=full&geometries=geojson&steps=false'),shape=baseline.routes?.[0]?.geometry?.coordinates;if(baseline.code!=='Ok'||!Array.isArray(shape)||shape.length<3||!shape.every(point))throw fail('A long road leg could not be divided safely.',503);
+     const lengths=shape.slice(1).map((p,i)=>Math.hypot((p[0]-shape[i][0])*Math.cos(p[1]*Math.PI/180),p[1]-shape[i][1]));let distance=lengths.reduce((a,b)=>a+b,0),travel=0,best=Infinity;for(let i=1;i<shape.length-1;i++){travel+=lengths[i-1];if(zones.some(z=>inside(shape[i],polygon(z))))continue;const gap=Math.abs(travel-distance/2);if(gap<best){middle={point:shape[i]};best=gap;}}if(!middle||part.some(p=>Math.hypot(p.point[0]-middle.point[0],p.point[1]-middle.point[1])<.001))throw fail('No safe intermediate road point was found for this long leg.',503);
+    }
+    const at=Math.floor(part.length/2),left=await roadSection(single?[part[0],middle]:part.slice(0,at+1),depth+1),right=await roadSection(single?[middle,part[1]]:part.slice(at),depth+1),summary={length:left.summary.length+right.summary.length,time:left.summary.time+right.summary.time};
+    if(!single)return {legs:[...left.legs,...right.legs],summary};
+    const legs=[...left.legs,...right.legs];return {summary,legs:[{summary,shape:{coordinates:legs.flatMap(l=>decodeShape(l.shape)||[])},maneuvers:legs.flatMap(l=>l.maneuvers||[])}]};
+   }
   }
+  const trip={legs:[],summary:{length:0,time:0}};
+  for(let start=0;start<ordered.length-1;start+=9){const t=await roadSection(ordered.slice(start,start+10));trip.legs.push(...t.legs);trip.summary.length+=t.summary.length;trip.summary.time+=t.summary.time;}
+
   let state={time:p.departure,drive:0,continuous:0,bikes:p.initial.bikes,cars:p.initial.cars};const visits=[],geometry=[],directions=[];
   for(let i=0;i<trip.legs.length;i++){
    const leg=trip.legs[i],shape=decodeShape(leg.shape);if(shape?.length===1&&leg.summary?.time===0)shape.push([...shape[0]]);if(!Array.isArray(shape)||shape.length<2||shape.length+geometry.length>120000||!shape.every(point)||!Number.isFinite(leg.summary?.time)||leg.summary.time<0)throw fail('The road service returned incomplete route geometry.',503);

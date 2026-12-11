@@ -26,7 +26,8 @@ assert.deepEqual(decodeShape(encode([[31,-29],[31.1,-29.1]])),[[31,-29],[31.1,-2
 assert.throws(()=>decodeShape('_'),/Invalid road geometry/);
 let routeMode='ok',seen=[],mutate=false;
 const fetcher=async(url,opts={})=>{seen.push([String(url),opts.body||'']);if(String(url).includes('/table/')){const count=String(url).split('/driving/')[1].split('?')[0].split(';').length;return {ok:true,json:async()=>({code:'Ok',distances:Array.from({length:count},()=>Array(count).fill(5000)),durations:Array.from({length:count},()=>Array(count).fill(600))})};}
- if(String(url).includes('/route')){const body=JSON.parse(opts.body);assert.deepEqual(body.exclude_polygons,[ring]);if(mutate)records.get('SLA-1').version++;
+ if(String(url).includes('/route/v1/driving/')){const points=String(url).split('/driving/')[1].split('?')[0].split(';').map(p=>p.split(',').map(Number));return {ok:true,json:async()=>({code:'Ok',routes:[{geometry:{coordinates:[points[0],[(points[0][0]+points[1][0])/2,(points[0][1]+points[1][1])/2],points[1]]}}]})};}
+ if(String(url).includes('/route')){const body=JSON.parse(opts.body);if(routeMode==='split'&&body.locations.length>3||routeMode==='splitLeg'&&body.locations.some((p,i)=>i&&Math.hypot(p.lon-body.locations[i-1].lon,p.lat-body.locations[i-1].lat)>.08))return {ok:false,status:400,json:async()=>({error_code:154,error:'Path distance exceeds max distance'})};assert.deepEqual(body.exclude_polygons,[ring]);if(mutate)records.get('SLA-1').version++;
   return {ok:true,json:async()=>({trip:{status:0,summary:{length:25,time:3000},legs:body.locations.slice(1).map((loc,i)=>({summary:{time:600},shape:{type:'LineString',coordinates:routeMode==='cross'?[[28,-26.188],[28.1,-26.188]]:[[body.locations[i].lon,body.locations[i].lat],[loc.lon,loc.lat]]},maneuvers:[{instruction:'Synthetic direction',length:5}]}))}})};
  }throw Error('Unexpected external lookup');};
 (async()=>{
@@ -46,6 +47,7 @@ const fetcher=async(url,opts={})=>{seen.push([String(url),opts.body||'']);if(Str
  const run=await service.plan(request());assert.equal(run.stops.length,4);assert.equal(run.stops.at(-1).bikes,0);assert.equal(JSON.stringify([...records]),before);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM dispatch_selected_plans').get().n,1);assert.ok(seen.every(c=>!JSON.stringify(c).includes('PRIVATE')));
  const handles=[];const app={get:(...a)=>handles.push(a),post:(...a)=>handles.push(a)},auth=()=>{};service.install(app,auth);assert.ok(handles.filter(h=>h[0]!=='/dispatch-selected-ui.js').every(h=>h[1]===auth));
+ routeMode='split';const sections=await service.plan(request());assert.equal(sections.stops.length,4);assert.equal(sections.directions.length,5);routeMode='splitLeg';const divided=await service.plan(request());assert.equal(divided.stops.length,4);assert.equal(divided.directions.length,5);assert.equal(divided.stops.at(-1).bikes,0);db.prepare('DELETE FROM dispatch_selected_plans WHERE id<>?').run(run.id);
  routeMode='cross';await assert.rejects(service.plan(request()),/crosses Hillbrow/);assert.equal(db.prepare('SELECT COUNT(*) n FROM dispatch_selected_plans').get().n,1);
  await assert.rejects(service.plan(request({start:'-26.1880556, 28.0483333'})),/inside Hillbrow/);
  routeMode='ok';mutate=true;await assert.rejects(service.plan(request()),/changed while routing/);assert.equal(db.prepare('SELECT COUNT(*) n FROM dispatch_selected_plans').get().n,1);
