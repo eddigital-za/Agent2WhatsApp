@@ -141,7 +141,8 @@ function createOperations({db,sheet,beforeReconcile=()=>{},contractors=[],now=()
   return planning();
  }
 
- function install(app,auth){const route=(method,url,handler)=>app[method](url,auth,async(req,res)=>{res.set?.('Cache-Control','no-store');try{res.json(await handler(req));}catch(e){res.status(e.status||500).json({error:e.message});}});
+ const selectedRuns=require('./dispatch-selected-run').createSelectedRuns({db,get,now});
+ function install(app,auth){selectedRuns.install(app,auth);const route=(method,url,handler)=>app[method](url,auth,async(req,res)=>{res.set?.('Cache-Control','no-store');try{res.json(await handler(req));}catch(e){res.status(e.status||500).json({error:e.message});}});
   route('get','/dispatch/workspace',async req=>{let warning='';try{if(req.query?.recorded!=='1')await serial(refresh);}catch(e){warning='Showing recorded orders; sheet unavailable: '+e.message;}return {planning:planning(),orders:all().map(enrich),statuses:domain.STATUSES,contractors,inbox:db.prepare("SELECT * FROM dispatch_inbox WHERE state='attention' ORDER BY at DESC LIMIT 100").all(),warning,unmatchedProofs:db.prepare("SELECT p.id,p.stage,p.status,p.created_at,p.filename,r.external_id AS ref FROM proofs p LEFT JOIN orders r ON r.id=p.order_id WHERE p.order_id IS NULL OR p.status IN ('awaiting_confirmation','awaiting_stage') ORDER BY p.id DESC LIMIT 100").all(),settings:JSON.parse(db.prepare('SELECT data FROM dispatch_settings WHERE id=1').get().data),readOnlyCustomerMessaging:true};});
   route('post','/dispatch/run-plan',req=>keepRun(req.body.id,req.body.signature,req.body.remove===true));
   route('post','/dispatch/plan',req=>decidePlan(req.body.id,req.body.signature,req.body.state));

@@ -185,11 +185,13 @@ assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(changesFor(data.orde
  context.fixture.planning.execution.bookingCount=13;
  context.fixture.planning.execution.coverageCounts={proposed:5,saved:0,review:3,unassigned:2,partner:2,later:1,postponed:0};
  vm.runInContext("setView('planning')",context);
- assert.ok($('planAhead').children.some(section=>section.children.some(child=>child.textContent==='13 open orders accounted for')));
+ const planContent=()=>$('planAhead').children.at(-1).children.at(-1);
+ assert.equal($('planAhead').children.at(-1).tag,'details');
+ assert.ok(planContent().children.some(section=>section.children.some(child=>child.textContent==='13 open orders accounted for')));
 
  assert.equal($('planAhead').hidden,false);
  assert.equal($('calendar').hidden,true);
- const findCards=()=>$('planAhead').children.filter(child=>child.className==='plan-card trip-proposal');
+ const findCards=()=>planContent().children.filter(child=>child.className==='plan-card trip-proposal');
  assert.equal(findCards().length,1);
  const card=findCards()[0];
  assert.equal(card.children[1]['aria-label'],'Durban to Johannesburg to Durban');
@@ -215,7 +217,7 @@ assert.deepEqual(JSON.parse(vm.runInContext("JSON.stringify(changesFor(data.orde
  assert.match(flatten($('planAhead')),/Load: 3 bikes \+ 1 car/);
  assert.match(flatten($('planAhead')),/Empty return from Test North/);
  assert.match(flatten($('planAhead')),/Adds 1 order for about 700 km/);
- assert.ok($('planAhead').children.indexOf(findCards()[0])<$('planAhead').children.findIndex(section=>section.children.some(child=>child.textContent==='13 open orders accounted for')),'Show the operational trip before the accounting panel');
+ assert.ok(planContent().children.indexOf(findCards()[0])<planContent().children.findIndex(section=>section.children.some(child=>child.textContent==='13 open orders accounted for')),'Show the operational trip before the accounting panel');
  const beforePolling=refreshes;
  vm.runInContext("key='fake-test-key';busy=false;selected.clear();$('orderDialog').close()",context);
  await vm.runInContext('Promise.all([load({recorded:true}),load({recorded:true,quiet:true}),load({recorded:true,quiet:true})])',context);

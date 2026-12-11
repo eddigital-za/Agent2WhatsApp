@@ -1,0 +1,130 @@
+'use strict';
+const crypto=require('node:crypto');
+const path=require('node:path');
+const {expand,vehicle}=require('./dispatch-runs');
+const DAY=86400,OPEN=6*3600,CLOSE=20*3600,SERVICE=15*60;
+const DEFAULT_AREAS=[{name:'Hillbrow buffer',lon:28.0483333,lat:-26.1880556,radius:1.2}];
+const fail=(message,status=400)=>Object.assign(Error(message),{status});
+const clean=v=>String(v||'').trim();
+const point=p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&p[0]>=16&&p[0]<=33&&p[1]>=-35&&p[1]<=-22;
+function decodeShape(shape){
+ if(Array.isArray(shape?.coordinates))return shape.coordinates;
+ if(typeof shape!=='string'||shape.length>2400000)return null;
+ let at=0,lat=0,lon=0;const result=[];
+ const value=()=>{let sum=0,shift=0,b;do{if(at>=shape.length||shift>30)throw fail('Invalid road geometry.',503);b=shape.charCodeAt(at++)-63;if(b<0||b>63)throw fail('Invalid road geometry.',503);sum|=(b&31)<<shift;shift+=5;}while(b>=32);return sum&1?~(sum>>1):sum>>1;};
+ while(at<shape.length){lat+=value();lon+=value();result.push([lon/1e6,lat/1e6]);if(result.length>120000)return null;}return result;
+}
+function polygon(a){return Array.from({length:25},(_,i)=>{const t=i%24*Math.PI/12;return [a.lon+Math.cos(t)*a.radius/(111.32*Math.cos(a.lat*Math.PI/180)),a.lat+Math.sin(t)*a.radius/111.32];});}
+function inside(p,ring){let yes=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){const a=ring[i],b=ring[j];if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])yes=!yes;}return yes;}
+function cross(a,b,c){return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);}
+function intersects(a,b,c,d){const on=(a,b,c)=>Math.abs(cross(a,b,c))<1e-10&&c[0]>=Math.min(a[0],b[0])-1e-10&&c[0]<=Math.max(a[0],b[0])+1e-10&&c[1]>=Math.min(a[1],b[1])-1e-10&&c[1]<=Math.max(a[1],b[1])+1e-10;return cross(a,b,c)*cross(a,b,d)<0&&cross(c,d,a)*cross(c,d,b)<0||on(a,b,c)||on(a,b,d)||on(c,d,a)||on(c,d,b);}
+function crosses(points,ring){return points.some(p=>inside(p,ring))||points.slice(1).some((p,i)=>ring.slice(1).some((b,j)=>intersects(points[i],p,ring[j],b)));}
+function areas(input){if(!Array.isArray(input)||input.length>5)throw fail('Use up to five areas to avoid.');return input.map(a=>{const x={name:clean(a.name).slice(0,80),lon:Number(a.lon),lat:Number(a.lat),radius:Number(a.radius)};if(!x.name||!point([x.lon,x.lat])||!Number.isFinite(x.radius)||x.radius<.25||x.radius>3)throw fail('Each area needs a name, South African map centre and radius from 0.25 to 3 km.');return x;});}
+function build(input,orders){
+ if(!input||!Array.isArray(input.items)||!input.items.length||input.items.length>10)throw fail('Select between one and ten orders per run.');
+ const departure=Date.parse(input.departure+'+02:00');if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(input.departure||'')||!Number.isFinite(departure))throw fail('Choose a departure date and time.');
+ const day=input.departure.slice(0,10),midnight=Date.parse(day+'T00:00:00+02:00');
+ const capacity=Number(input.capacity);if(![5,7,12].includes(capacity))throw fail('Choose a five, seven or twelve bike trailer.');
+ const start=clean(input.start),finish=clean(input.finish);if(!start||!finish||start.length>500||finish.length>500)throw fail('Enter a starting point and finish.');
+ const trips=new Map(expand(orders).map(o=>[o.id,o])),seen=new Set(),stops=[],initial={bikes:0,cars:0},warnings=[];
+ for(const item of input.items){
+  const o=trips.get(item.id);if(!o||seen.has(item.id))throw fail('Choose each open trip once. Closed or missing orders cannot be routed.');seen.add(item.id);
+  if(Number(item.version)!==o.version)throw fail('An order changed. Refresh and review your selection.',409);
+  const load=vehicle({...o,bike:item.space==='car'?'car':item.space==='bike'?'motorcycle':o.bike,quantity:item.quantity??o.quantity});if(!load||load.bikes>12||load.cars>1)throw fail('Confirm vehicle space for '+o.label+'.');
+  if(!['collect','aboard','depot','handover'].includes(item.mode))throw fail('Choose how to handle '+o.label+'.');
+  if(item.mode==='collect'&&(o.actualCollection||['Collected','In Transit'].includes(o.status)))throw fail(o.label+' is already collected. Choose Already aboard or Load from depot.');
+  const dest=clean(item.mode==='handover'?item.dropAddress:item.dropAddress||o.deliveryAddress),origin=clean(item.mode==='depot'?item.pickupAddress:item.pickupAddress||o.collectionAddress);
+  if(!dest||item.mode!=='aboard'&&!origin)throw fail('Complete the loading and destination locations for '+o.label+'.');
+  if(origin.length>500||dest.length>500)throw fail('A stop address is too long.');
+  const pickId=o.id+':pickup',dropId=o.id+':drop';
+  if(item.mode==='aboard'){initial.bikes+=load.bikes;initial.cars+=load.cars;}
+  else stops.push({id:pickId,ref:o.externalId,trip:o.trip,label:o.label,kind:item.mode==='depot'?'Load':'Collect',address:origin,delta:load,eta:item.mode==='collect'||item.mode==='handover'?o.collection:null,requires:[]});
+  stops.push({id:dropId,ref:o.externalId,trip:o.trip,label:o.label,kind:item.mode==='handover'?'Handover':'Deliver',address:dest,delta:{bikes:-load.bikes,cars:-load.cars},eta:item.mode==='handover'?null:o.delivery,requires:item.mode==='aboard'?[]:[pickId]});
+  if(o.syncState!=='synced')warnings.push(o.label+': sheet changes need review. This route does not resolve them.');
+  if(o.contractor!=='BTSA')warnings.push(o.label+': confirm the selected BTSA leg with the assigned transporter.');
+ }
+ const waypoints=input.waypoints||[];if(!Array.isArray(waypoints)||waypoints.length>4)throw fail('Use up to four waypoints.');
+ waypoints.forEach((address,i)=>{address=clean(address);if(!address||address.length>500)throw fail('Complete each waypoint.');stops.push({id:'waypoint:'+i,label:address,kind:'Waypoint',address,delta:{bikes:0,cars:0},requires:i?['waypoint:'+(i-1)]:[]});});
+ for(const pin of ['first','last'])if(input[pin]&&!stops.some(s=>s.id===input[pin]))throw fail('The pinned '+pin+' stop is no longer selected.');
+ if(input.first&&input.first===input.last&&stops.length>1)throw fail('First and last stops must be different.');
+ return {day,midnight,departure:(departure-midnight)/1000,start,finish,stops,initial,capacity,first:input.first||'',last:input.last||'',warnings,items:input.items};
+}
+function windowFor(eta,problem){if(!eta?.date||eta.confidence!=='confirmed'||eta.precision==='week')return [0,14*DAY];const date=(Date.parse(eta.date+'T00:00:00+02:00')-problem.midnight)/1000;if(!Number.isFinite(date))throw fail('A booked date is invalid.');let lo=0,hi=DAY-1;if(eta.time){const [h,m]=eta.time.split(':').map(Number);lo=hi=h*3600+m*60;}else if(eta.window==='morning')hi=12*3600;else if(eta.window==='afternoon'){lo=12*3600;hi=18*3600;}return [date+lo,date+hi];}
+function advance(state,seconds){let t=state.time,drive=state.drive,continuous=state.continuous,day=Math.floor(t/DAY);while(seconds>0){if(t%DAY<OPEN){t=day*DAY+OPEN;}const room=Math.min(8*3600-drive,CLOSE-t%DAY,4*3600-continuous);if(room<=0){if(continuous>=4*3600&&drive<8*3600&&t%DAY+1800<CLOSE){t+=1800;continuous=0;}else{t=(day+1)*DAY+OPEN;drive=continuous=0;day++;}continue;}const take=Math.min(room,seconds);t+=take;drive+=take;continuous+=take;seconds-=take;}return {...state,time:t,drive,continuous};}
+function visit(state,stop,seconds,problem){let next=advance(state,seconds);const [lo,hi]=windowFor(stop.eta,problem);if(next.time<lo){if(Math.floor(lo/DAY)!==Math.floor(next.time/DAY))next.drive=0;next.continuous=lo-next.time>=1800?0:next.continuous;next.time=lo;}if(next.time%DAY<OPEN)next.time=Math.floor(next.time/DAY)*DAY+OPEN;if(next.time%DAY+SERVICE>CLOSE){next.time=(Math.floor(next.time/DAY)+1)*DAY+OPEN;next.drive=next.continuous=0;}if(next.time>hi||next.time>14*DAY)return null;const bikes=next.bikes+stop.delta.bikes,cars=next.cars+stop.delta.cars;if(bikes<0||cars<0||cars>1||bikes>(cars?3:problem.capacity))return null;return {...next,time:next.time+SERVICE,bikes,cars,arrival:next.time};}
+function sequence(problem,matrix){
+ const {stops}=problem,n=stops.length;
+ if(problem.initial.cars>1||problem.initial.bikes>(problem.initial.cars?3:problem.capacity))throw fail('The starting load exceeds the selected trailer capacity.');
+ let beam=[{done:[],time:problem.departure,drive:0,continuous:0,bikes:problem.initial.bikes,cars:problem.initial.cars,index:0,distance:0,visits:[]}];
+ for(let depth=0;depth<n;depth++){
+  const next=[];
+  for(const s of beam)for(let i=0;i<n;i++){
+   const stop=stops[i];if(s.done.includes(stop.id)||stop.requires.some(id=>!s.done.includes(id)))continue;
+   if(!depth&&problem.first&&stop.id!==problem.first||depth<n-1&&stop.id===problem.last||depth===n-1&&problem.last&&stop.id!==problem.last)continue;
+   const moved=visit(s,stop,matrix.durations[s.index][i+1],problem);if(!moved)continue;
+   next.push({...moved,done:[...s.done,stop.id],index:i+1,distance:s.distance+matrix.distances[s.index][i+1],visits:[...s.visits,{...stop,at:moved.arrival,bikes:moved.bikes,cars:moved.cars}]});
+  }
+  // Bounded beam, not a guarantee of the global optimum. All selected work
+  // remains mandatory; no order is silently dropped to produce an answer.
+  next.sort((a,b)=>a.time-b.time||a.distance-b.distance);beam=next.slice(0,96);
+  if(!beam.length)throw fail('These selected stops cannot fit the booked times, pinned stops and trailer capacity. Change the run selection or pins; order dates were not changed.',422);
+ }
+ return beam.map(s=>({...advance(s,matrix.durations[s.index][n+1]),...{visits:s.visits,distance:s.distance+matrix.distances[s.index][n+1]}})).sort((a,b)=>a.time-b.time||a.distance-b.distance)[0];
+}
+function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=globalThis.fetch,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
+ db.exec('CREATE TABLE IF NOT EXISTS dispatch_selected_plans(id TEXT PRIMARY KEY,data TEXT NOT NULL,created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS dispatch_run_areas(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS dispatch_run_geocodes(query TEXT PRIMARY KEY,data TEXT NOT NULL,at INTEGER NOT NULL);');
+ let working=false,lastLookup=0;
+ const savedAreas=()=>{const row=db.prepare('SELECT data FROM dispatch_run_areas WHERE id=1').get();return row?JSON.parse(row.data):DEFAULT_AREAS;};
+ async function json(url,options={}){try{const r=await fetcher(url,{...options,signal:AbortSignal.timeout(25000),headers:{'User-Agent':'BTSA-Dispatch/selected-run','Content-Type':'application/json',...options.headers}});const body=await r.json();if(!r.ok){if(/circumference.*exclude_polygons/i.test(body.error||''))throw fail('The area buffers are too large for this route service. Reduce their radii and try again.',422);throw Error();}return body;}catch(e){if(e.status)throw e;throw fail('The map service is unavailable. Retry shortly; saved plans and orders are unchanged.',503);}}
+ async function locate(address){
+  const raw=address.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);if(raw){const p=[Number(raw[2]),Number(raw[1])];if(!point(p))throw fail('Use South African latitude, longitude coordinates.');return p;}
+  const query=address.toLowerCase().replace(/\s+/g,' ').trim();const row=db.prepare('SELECT data,at FROM dispatch_run_geocodes WHERE query=?').get(query);if(row&&Date.now()-row.at<30*DAY*1000)return JSON.parse(row.data);
+  await sleep(Math.max(0,1100-(Date.now()-lastLookup)));lastLookup=Date.now();
+  const url=new URL(process.env.DISPATCH_RUN_GEOCODER_URL||'https://photon.komoot.io/api/');url.search=new URLSearchParams({q:address+', South Africa',limit:'5',lang:'en',bbox:'16,-35,33,-22'}).toString();
+  const result=await json(url.href),features=(result.features||[]).filter(f=>f.properties?.countrycode?.toLowerCase()==='za'&&point(f.geometry?.coordinates));
+  const number=address.match(/^\s*(\d+[a-z]?)\b/i)?.[1];const exact=number?features.filter(f=>String(f.properties.housenumber||'').toLowerCase()===number.toLowerCase()):features;
+  if(!exact.length)throw fail('Check the map pin for "'+address+'". Paste latitude, longitude from Maps if the street number cannot be located.',422);
+  const p=exact[0].geometry.coordinates;
+  if(exact.slice(1).some(f=>Math.hypot(f.geometry.coordinates[0]-p[0],f.geometry.coordinates[1]-p[1])>.02))throw fail('More than one location matches "'+address+'". Add the town or paste latitude, longitude.',422);
+  db.prepare('INSERT OR REPLACE INTO dispatch_run_geocodes VALUES(?,?,?)').run(query,JSON.stringify(p),Date.now());return p;
+ }
+ async function plan(input){if(!input||!Array.isArray(input.items)||input.items.length>10)throw fail('Select between one and ten orders per run.');if(working)throw fail('Another route is being calculated. Try again shortly.',429);working=true;try{
+  const originals=input.items.map(i=>get(String(i.id||'').replace(/:[12]$/,''))).filter(Boolean).map(o=>structuredClone(o));const unique=[...new Map(originals.map(o=>[o.externalId,o])).values()];const p=build(input,unique),zones=areas(input.areas??savedAreas());
+  const locations=[{id:'start',label:'Start',address:p.start},...p.stops,{id:'finish',label:'Finish',address:p.finish}];
+  for(const loc of locations){loc.point=await locate(loc.address);const zone=zones.find(z=>inside(loc.point,polygon(z)));if(zone)throw fail(loc.label+' is inside '+zone.name+'. Agree another meeting point or explicitly edit the saved exclusion.',422);}
+  const coords=locations.map(l=>l.point.join(',')).join(';');const m=await json('https://router.project-osrm.org/table/v1/driving/'+coords+'?annotations=distance,duration&skip_waypoints=true');const count=locations.length;
+  if(m.code!=='Ok'||!['distances','durations'].every(k=>Array.isArray(m[k])&&m[k].length===count&&m[k].every(row=>row.length===count&&row.every(v=>Number.isFinite(v)&&v>=0))))throw fail('No complete road matrix was returned. No straight-line route was substituted.',503);
+  const seq=sequence(p,m),byId=new Map(locations.map(l=>[l.id,l]));const ordered=[locations[0],...seq.visits.map(v=>byId.get(v.id)),locations.at(-1)];
+  // The public router accepts ten locations per request. Repeat each chunk's
+  // boundary stop; never omit work or remove exclusions to fit that limit.
+  const trip={legs:[],summary:{length:0,time:0}};
+  for(let start=0;start<ordered.length-1;start+=9){
+   if(start)await sleep(1100);
+   const part=ordered.slice(start,start+10);
+   const response=await json((process.env.DISPATCH_RUN_ROUTER_URL||'https://valhalla1.openstreetmap.de').replace(/\/$/,'')+'/route',{method:'POST',body:JSON.stringify({locations:part.map(l=>({lon:l.point[0],lat:l.point[1],type:'break'})),costing:'auto',exclude_polygons:zones.map(polygon),shape_format:'geojson',units:'kilometers',language:'en-US'})});
+   const t=response.trip;if(t?.status!==0||t.legs?.length!==part.length-1||!Number.isFinite(t.summary?.length)||t.summary.length<0||!Number.isFinite(t.summary?.time)||t.summary.time<0)throw fail('The exclusion-aware road route could not be calculated.',503);
+   trip.legs.push(...t.legs);trip.summary.length+=t.summary.length;trip.summary.time+=t.summary.time;
+  }
+  let state={time:p.departure,drive:0,continuous:0,bikes:p.initial.bikes,cars:p.initial.cars};const visits=[],geometry=[],directions=[];
+  for(let i=0;i<trip.legs.length;i++){
+   const leg=trip.legs[i],shape=decodeShape(leg.shape);if(shape?.length===1&&leg.summary?.time===0)shape.push([...shape[0]]);if(!Array.isArray(shape)||shape.length<2||shape.length+geometry.length>120000||!shape.every(point)||!Number.isFinite(leg.summary?.time)||leg.summary.time<0)throw fail('The road service returned incomplete route geometry.',503);
+   const blocked=zones.find(z=>crosses(shape,polygon(z)));if(blocked)throw fail('The returned road route crosses '+blocked.name+'. It has been blocked; no unrestricted fallback was used.',422);
+   geometry.push(...shape);const stop=ordered[i+1];
+   if(i<seq.visits.length){const moved=visit(state,stop,leg.summary.time,p);if(!moved)throw fail('The road detour makes a booked time or load limit impossible. Adjust this run; dates were not changed.',422);state=moved;visits.push({...stop,arrival:new Date(p.midnight+state.arrival*1000).toISOString(),bikes:state.bikes,cars:state.cars});}
+   else state=advance(state,leg.summary.time);
+   directions.push((leg.maneuvers||[]).map(m=>({instruction:String(m.instruction||''),km:Number(m.length)||0})));
+  }
+  if(unique.some(o=>get(o.externalId)?.version!==o.version))throw fail('An order changed while routing. Refresh and recalculate.',409);
+  const id=crypto.randomUUID(),result={id,createdAt:now(),departure:new Date(p.midnight+p.departure*1000).toISOString(),finishAt:new Date(p.midnight+state.time*1000).toISOString(),start:locations[0],finish:locations.at(-1),stops:visits,geometry,directions,zones,capacity:p.capacity,initial:p.initial,km:trip.summary.length,driveHours:trip.summary.time/3600,warnings:[...p.warnings,'Arrival estimates include service stops and driving breaks; live traffic is not included.','Route uses your saved exclusions, not a live crime-risk feed.'],source:unique.map(o=>({ref:o.externalId,version:o.version})),attribution:'© OpenStreetMap contributors · Photon · Valhalla',ordering:'Bounded stop-sequence search using road times; final route checked against exclusion areas.'};
+  db.prepare('INSERT INTO dispatch_selected_plans VALUES(?,?,?)').run(id,JSON.stringify(result),now());db.prepare('DELETE FROM dispatch_selected_plans WHERE id NOT IN (SELECT id FROM dispatch_selected_plans ORDER BY created_at DESC LIMIT 20)').run();return result;
+ }finally{working=false;}}
+ function install(app,auth){const route=(method,url,handler)=>app[method](url,auth,async(req,res)=>{res.set?.('Cache-Control','no-store');try{res.json(await handler(req));}catch(e){res.status(e.status||500).json({error:e.message});}});
+  app.get('/dispatch-selected-ui.js',(req,res)=>res.sendFile(path.join(__dirname,'dispatch-selected-ui.js')));
+  route('get','/dispatch/selected-runs',()=>({areas:savedAreas(),plans:db.prepare('SELECT id,data,created_at FROM dispatch_selected_plans ORDER BY created_at DESC LIMIT 5').all().map(r=>{const p=JSON.parse(r.data);return {id:r.id,createdAt:r.created_at,km:p.km,stops:p.stops.length};})}));
+  route('get','/dispatch/selected-runs/:id',req=>{const row=db.prepare('SELECT data FROM dispatch_selected_plans WHERE id=?').get(req.params.id);if(!row)throw fail('Run not found.',404);const p=JSON.parse(row.data);return {...p,stale:p.source.some(o=>get(o.ref)?.version!==o.version)};});
+  route('post','/dispatch/selected-runs',req=>plan(req.body));
+  route('post','/dispatch/run-areas',req=>{const zones=areas(req.body.areas);db.prepare('INSERT OR REPLACE INTO dispatch_run_areas VALUES(1,?)').run(JSON.stringify(zones));return {areas:zones};});
+ }
+ return {install,plan,locate};
+}
+module.exports={createSelectedRuns,build,sequence,polygon,inside,crosses,areas,decodeShape,DEFAULT_AREAS};
