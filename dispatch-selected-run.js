@@ -83,7 +83,11 @@ function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=glo
   await sleep(Math.max(0,1100-(Date.now()-lastLookup)));lastLookup=Date.now();
   const url=new URL(process.env.DISPATCH_RUN_GEOCODER_URL||'https://photon.komoot.io/api/');url.search=new URLSearchParams({q:address+', South Africa',limit:'5',lang:'en',bbox:'16,-35,33,-22'}).toString();
   const result=await json(url.href),features=(result.features||[]).filter(f=>f.properties?.countrycode?.toLowerCase()==='za'&&point(f.geometry?.coordinates));
-  const number=address.match(/^\s*(\d+[a-z]?)\b/i)?.[1];const exact=number?features.filter(f=>String(f.properties.housenumber||'').toLowerCase()===number.toLowerCase()):features;
+  const numbers=(address.match(/\b\d+[a-z]?\b/gi)||[]).map(n=>n.toLowerCase());
+  const words=(address.split(',')[0].toLowerCase().match(/[\p{L}]+/gu)||[]).filter(w=>!['the','depot','depo','south','africa'].includes(w));
+  // A town-centre result is not an acceptable substitute for a numbered
+  // address or a named depot. Require a matching house number or place name.
+  const exact=numbers.length?features.filter(f=>numbers.includes(String(f.properties.housenumber||'').toLowerCase())):features.filter(f=>words.length&&words.every(w=>String(f.properties.name||'').toLowerCase().includes(w)));
   if(!exact.length)throw fail('Check the map pin for "'+address+'". Paste latitude, longitude from Maps if the street number cannot be located.',422);
   const p=exact[0].geometry.coordinates;
   if(exact.slice(1).some(f=>Math.hypot(f.geometry.coordinates[0]-p[0],f.geometry.coordinates[1]-p[1])>.02))throw fail('More than one location matches "'+address+'". Add the town or paste latitude, longitude.',422);

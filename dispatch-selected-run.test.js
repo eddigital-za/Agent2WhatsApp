@@ -30,6 +30,11 @@ const fetcher=async(url,opts={})=>{seen.push([String(url),opts.body||'']);if(Str
   return {ok:true,json:async()=>({trip:{status:0,summary:{length:25,time:3000},legs:body.locations.slice(1).map((loc,i)=>({summary:{time:600},shape:{type:'LineString',coordinates:routeMode==='cross'?[[28,-26.188],[28.1,-26.188]]:[[body.locations[i].lon,body.locations[i].lat],[loc.lon,loc.lat]]},maneuvers:[{instruction:'Synthetic direction',length:5}]}))}})};
  }throw Error('Unexpected external lookup');};
 (async()=>{
+ let features=[{properties:{name:'Pomona',countrycode:'ZA'},geometry:{coordinates:[28.2,-26.1]}}];
+ const lookup=createSelectedRuns({db:new DatabaseSync(':memory:'),get:()=>null,sleep:async()=>{},fetcher:async()=>({ok:true,json:async()=>({features})})});
+ await assert.rejects(lookup.locate('Cheetah Express Depot, Pomona'),/Check the map pin/,'Do not replace a named depot with a town centre');
+ await assert.rejects(lookup.locate('Unit 24, 9 Example Road, Durban'),/Check the map pin/);
+ features=[{properties:{housenumber:'9',countrycode:'ZA'},geometry:{coordinates:[31,-29]}}];assert.deepEqual(await lookup.locate('Unit 24, 9 Example Road, Durban'),[31,-29]);
  const db=new DatabaseSync(':memory:'),service=createSelectedRuns({db,get:id=>records.get(id),fetcher,sleep:async()=>{}});const before=JSON.stringify([...records]);
  const run=await service.plan(request());assert.equal(run.stops.length,4);assert.equal(run.stops.at(-1).bikes,0);assert.equal(JSON.stringify([...records]),before);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM dispatch_selected_plans').get().n,1);assert.ok(seen.every(c=>!JSON.stringify(c).includes('PRIVATE')));

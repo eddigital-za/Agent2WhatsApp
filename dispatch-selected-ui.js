@@ -12,8 +12,9 @@ async function openSelectedRun(){
  const input=(value,type='text')=>{const e=node('input');e.type=type;e.value=value||'';return e;};
  const choose=(pairs,value)=>{const e=node('select');for(const [v,t] of pairs){const opt=node('option',t);opt.value=v;e.append(opt);}e.value=value;return e;};
  const grid=node('div',undefined,'selected-run-grid');form.append(grid);
- const start=label(grid,'Start location',input('Woodhaven, Durban'));
- const finish=label(grid,'Finish location',input('Woodhaven, Durban'));
+ let defaults={};try{defaults=JSON.parse(localStorage.getItem('btsa.run.locations')||'{}');}catch{}
+ const start=label(grid,'Start location',input(defaults.start||'Woodhaven, Durban'));
+ const finish=label(grid,'Finish location',input(defaults.finish||'Woodhaven, Durban'));
  const nowZA=new Date(Date.now()+2*3600000).toISOString().slice(0,16);
  const departure=label(grid,'Leave at',input(nowZA,'datetime-local'));
  const capacity=label(grid,'Trailer',choose([['5','Own trailer · 5 bikes'],['7','Own trailer · 7 bikes'],['12','Hired trailer · up to 12 bikes']],'7'));
@@ -32,12 +33,12 @@ async function openSelectedRun(){
   const stopDetails=node('details');stopDetails.append(node('summary','Stop locations and vehicle space'));fields.append(stopDetails);
   const origin=label(stopDetails,'Collect / load from (address or latitude, longitude)',input(o.collectionAddress));
   const dest=label(stopDetails,'Deliver / hand over at (address or latitude, longitude)',input(o.deliveryAddress));
-  const handover=input('','checkbox');label(stopDetails,'End this leg at a handover depot',handover);handover.onchange=()=>{if(handover.checked)dest.value='Cheetah Express Depot, Pomona, Kempton Park';updatePins();};
+  const handover=input('','checkbox');label(stopDetails,'End this leg at a handover depot',handover);handover.onchange=()=>{if(handover.checked)dest.value=defaults.handover||'Cheetah Express Depot, Pomona, Kempton Park';updatePins();};
   const space=label(stopDetails,'Vehicle space',choose([['','Use order details'],['bike','Bike'],['car','Car (maximum one car + three bikes)']],''));
   const qty=label(stopDetails,'Quantity',input(o.quantity||'1','number'));qty.min='1';qty.max='12';
   const hint=node('p',undefined,'sub');fields.append(hint);
   function reset(){const t=trip.value==='2'?{...o,...o.returnTrip,actualCollection:o.returnTrip.actualCollection||null,collectionAddress:o.returnTrip.collectionAddress||o.deliveryAddress,deliveryAddress:o.returnTrip.deliveryAddress||o.collectionAddress}:o;const collected=t.actualCollection||['Collected','In Transit'].includes(t.status);mode.value=collected?'depot':'collect';origin.value=collected?'':t.collectionAddress||'';dest.value=t.deliveryAddress||'';stopDetails.open=!!collected;hint.textContent=collected?'Choose Already aboard, or enter where the bike is now. Its original collection will not be repeated.':'';origin.parentElement.hidden=false;updatePins();}
-  mode.onchange=()=>{origin.parentElement.hidden=mode.value==='aboard';if(mode.value==='handover'){handover.checked=true;dest.value='Cheetah Express Depot, Pomona, Kempton Park';}else if(!handover.checked){const t=trip.value==='2'?o.returnTrip:o;dest.value=t.deliveryAddress||(trip.value==='2'?o.collectionAddress:o.deliveryAddress)||'';}updatePins();};
+  mode.onchange=()=>{origin.parentElement.hidden=mode.value==='aboard';if(mode.value==='handover'){handover.checked=true;dest.value=defaults.handover||'Cheetah Express Depot, Pomona, Kempton Park';}else if(!handover.checked){const t=trip.value==='2'?o.returnTrip:o;dest.value=t.deliveryAddress||(trip.value==='2'?o.collectionAddress:o.deliveryAddress)||'';}updatePins();};
   trip.onchange=reset;
   check.onchange=()=>{fields.hidden=!check.checked;updatePins();};
   list.append(row);rows.push({o,row,check,trip,mode,origin,dest,space,qty,handover,reset});
@@ -63,7 +64,7 @@ async function openSelectedRun(){
  for(const r of rows)r.reset();updatePins();
  form.onsubmit=async e=>{e.preventDefault();submit.disabled=true;status.textContent='Locating stops, arranging your load and checking the road route. New addresses can take a minute.';try{
   const items=rows.filter(r=>r.check.checked).map(r=>({id:r.o.externalId+':'+r.trip.value,version:r.o.version,mode:r.mode.value,handover:r.handover.checked,pickupAddress:r.origin.value,dropAddress:r.dest.value,space:r.space.value,quantity:Number(r.qty.value)}));
-  const result=await api('/dispatch/selected-runs',{items,start:start.value,finish:finish.value,departure:departure.value,capacity:Number(capacity.value),first:first.value,last:last.value,waypoints:via.value.split('\n').map(s=>s.trim()).filter(Boolean),areas:readAreas()});showSelectedRun(result,root);status.textContent='Run calculated and saved. All selected orders are included.';
+  const result=await api('/dispatch/selected-runs',{items,start:start.value,finish:finish.value,departure:departure.value,capacity:Number(capacity.value),first:first.value,last:last.value,waypoints:via.value.split('\n').map(s=>s.trim()).filter(Boolean),areas:readAreas()});try{localStorage.setItem('btsa.run.locations',JSON.stringify({start:start.value,finish:finish.value,handover:items.find(i=>i.handover)?.dropAddress||defaults.handover}));}catch{}showSelectedRun(result,root);status.textContent='Run calculated and saved. All selected orders are included.';
  }catch(error){status.textContent=error.message;}finally{submit.disabled=false;}};
 }
 function showSelectedRun(run,root){
