@@ -121,7 +121,7 @@ function createSelectedRuns({db,get,now=()=>new Date().toISOString(),fetcher=glo
     }
     const at=Math.floor(part.length/2),left=await roadSection(single?[part[0],middle]:part.slice(0,at+1),depth+1),right=await roadSection(single?[middle,part[1]]:part.slice(at),depth+1),summary={length:left.summary.length+right.summary.length,time:left.summary.time+right.summary.time};
     if(!single)return {legs:[...left.legs,...right.legs],summary};
-    const legs=[...left.legs,...right.legs];return {summary,legs:[{summary,shape:{coordinates:legs.flatMap(l=>decodeShape(l.shape)||[])},maneuvers:legs.flatMap(l=>l.maneuvers||[])}]};
+    const legs=[...left.legs,...right.legs],shapes=legs.map(l=>decodeShape(l.shape));if(shapes.some((shape,i)=>!Array.isArray(shape)||!shape.length||shape.length<2&&legs[i].summary.time!==0||!shape.every(point)))throw fail('A long road section returned incomplete route geometry.',503);return {summary,legs:[{summary,shape:{coordinates:shapes.flat()},maneuvers:legs.flatMap(l=>l.maneuvers||[])}]};
    }
   }
   const trip={legs:[],summary:{length:0,time:0}};
