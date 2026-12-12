@@ -51,6 +51,13 @@ try {
   metaQualifierStatus = require("./meta-qualifier-bridge.cjs").installMetaQualifier({app,client});
 } catch { console.warn("Meta qualifier observer unavailable; existing routing unchanged"); }
 
+let metaSlaFollowupStatus = () => ({mode:"off"});
+try {
+  metaSlaFollowupStatus = require("./meta-sla-followup.cjs").installMetaSlaFollowup({client});
+} catch (error) {
+  console.error("Meta SLA follow-up unavailable:", error.message);
+}
+
 
 
 let latestQr = null;
@@ -59,7 +66,7 @@ let startupRecoveryUsed=false;
 let startupTimer;
 
 app.get("/health", (req, res) => {
-  res.json({ok:true,whatsappReady:gatewayReady,ordersAlbumRelease:true,metaQualifier:metaQualifierStatus()});
+  res.json({ok:true,whatsappReady:gatewayReady,ordersAlbumRelease:true,metaQualifier:metaQualifierStatus(),metaSlaFollowup:metaSlaFollowupStatus()});
 });
 
 app.get("/qr", (req, res) => {
