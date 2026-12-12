@@ -72,7 +72,7 @@ function installMetaSlaFollowup({ client, env = process.env, fetchFn = fetch, cl
   const expectedAccount = normalizeZaPhone(env.META_SLA_ACCOUNT_PHONE || "27676260225");
   const statusUrl = String(env.META_SLA_STATUS_URL || "");
   const token = String(env.SHARED_BRIDGE_TOKEN || "");
-  const status = { mode: "live", accountVerified: false, pending: 0, sent: 0, cancelled: 0, sendUnknown: 0, errors: 0 };
+  const status = { mode: "live", accountVerified: false, bookingStatusVerified: false, pending: 0, sent: 0, cancelled: 0, sendUnknown: 0, errors: 0 };
   let linked = false;
   let processing = false;
   let state = { records: [], metaChats: {}, sends: [] };
@@ -234,11 +234,15 @@ function installMetaSlaFollowup({ client, env = process.env, fetchFn = fetch, cl
   async function ready() {
     linked = await verifyAccount();
     status.accountVerified = linked;
-    if (linked) await processDue();
+    if (linked) {
+      await checkBooking("27000000000");
+      status.bookingStatusVerified = true;
+      await processDue();
+    }
   }
 
   client.on("ready", () => void ready().catch(error => { status.errors++; console.error("Meta SLA startup failed", error.message); }));
-  client.on("disconnected", () => { linked = false; status.accountVerified = false; });
+  client.on("disconnected", () => { linked = false; status.accountVerified = false; status.bookingStatusVerified = false; });
   client.on("message", message => { try { noteInbound(message); } catch (error) { status.errors++; } });
   client.on("message_create", message => { void noteOutbound(message).catch(error => { status.errors++; console.error("Meta SLA link capture failed", error.message); }); });
   const timer = setInterval(() => void processDue().catch(error => { status.errors++; console.error("Meta SLA worker failed", error.message); }), 60000);
