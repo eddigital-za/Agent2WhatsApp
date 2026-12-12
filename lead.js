@@ -715,6 +715,44 @@ setInterval(() => { sales.processLeadSequence().catch(console.error); }, 300000)
 setInterval(() => { sales.processOrderConfirmations().catch(console.error); }, 60000);
 setInterval(() => { maybeSendDailyReport().catch(console.error); }, 60000);
 
+
+app.post("/bridge/booking-status", auth, async (req, res) => {
+  try {
+    const phone = normalizeZaPhone(req.body?.phone);
+    if (!/^27\d{9}$/.test(phone)) {
+      return res.status(400).json({ error: "Valid South African phone required" });
+    }
+
+    const reasonerUrl = String(process.env.SALES_REASONER_URL || "").replace(/\/$/, "");
+    const token = String(process.env.SALES_AGENT_TOKEN || "");
+    if (!reasonerUrl || !token) {
+      return res.status(503).json({ error: "Booking status unavailable" });
+    }
+
+    const response = await fetch(`${reasonerUrl}/sales/booking-status`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ phone }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || payload?.checked !== true || typeof payload?.submitted !== "boolean") {
+      return res.status(502).json({ error: "Booking status could not be verified" });
+    }
+
+    res.set("Cache-Control", "no-store").json({
+      checked: true,
+      submitted: payload.submitted,
+    });
+  } catch (error) {
+    console.error("Booking status bridge failed:", error.message);
+    res.status(502).json({ error: "Booking status could not be verified" });
+  }
+});
+
 const PORT = 4000;
 app.listen(PORT, () => console.log(`BTSA Lead service listening on ${PORT}; SQLite ${DB_PATH}`));
 
