@@ -5,7 +5,7 @@ const cutoff=Date.parse("2026-12-02T04:20:00Z")/1000;
 const replayStart=Date.parse("2026-12-01T00:00:00+02:00")/1000;
 const target="27676260225";
 const folder="/app/.wwebjs_auth/meta-qualifier";
-const templateText="Howsit, thanks for reaching out to Bike Transport South Africa 🇿🇦\n\nIf you would like a quotation for motorcycle transport, please provide:\n\n• Collection location\n• Delivery location\n• Motorcycle make and model";
+const templateText="Howsit, thanks for reaching out to Bike Transport South Africa 🇿🇦\n\nIf you would like a quotation for motorcycle transport, please provide:\n\n• Collection location\n• Delivery location\n• Motorcycle make and model\n\nRegard, Duane.";
 const wid=x=>x?._serialized||x?.$1||(typeof x==="string"?x:x?.user&&x?.server?`${x.user}@${x.server}`:"");
 
 function isMetaAd(data) {
