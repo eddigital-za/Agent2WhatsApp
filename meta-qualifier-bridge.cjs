@@ -98,7 +98,16 @@ function installMetaTemplate({client,env=process.env}) {
    const sent=typeof m.reply==="function"
      ? await m.reply(templateText,undefined,{waitUntilMsgSent:true})
      : await client.sendMessage(id,templateText,{waitUntilMsgSent:true});
-   const sentId=wid(sent?.id)||sent?.id?.id||sent?.messageId||wid(sent?.message?.id);
+   let sentId=wid(sent?.id)||sent?.id?.id||sent?.messageId||wid(sent?.message?.id);
+   if(!sentId){
+    await new Promise(resolve=>setTimeout(resolve,750));
+    try{
+     const chat=typeof m.getChat==="function"?await m.getChat():typeof client.getChatById==="function"?await client.getChatById(id):null;
+     const recent=chat?await chat.fetchMessages({limit:30}):[];
+     const matches=(Array.isArray(recent)?recent:[]).filter(item=>item.fromMe&&String(item.body||item._data?.body||"").trim()===templateText&&Number(item.timestamp)>=Math.floor(now/1000)-5);
+     if(matches.length===1)sentId=wid(matches[0].id)||matches[0].id?.id;
+    }catch{}
+   }
    const state=sentId?"sent":"ambiguous";records.set(key,{at:now,state,messageId:msgId,sentId:sentId||null});
    if(sentId)status.sent++;else status.ambiguous++;
    console.log("Meta qualifier send result",{chat:key,state});
