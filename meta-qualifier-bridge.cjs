@@ -10,9 +10,19 @@ const wid=x=>x?._serialized||x?.$1||(typeof x==="string"?x:x?.user&&x?.server?`$
 
 function isMetaAd(data) {
  if(!data || typeof data!=="object")return false;
- const contexts=[data,data.contextInfo,data.extendedTextMessage?.contextInfo,data.externalAdReply,data.contextInfo?.externalAdReply,data.ctwaContext,data.referral,data.adReplyInfo,data.adContext,data.inviteContext,data.quotedAd];
- return contexts.some(x=>x && (Boolean(x.ctwaClid || x.ctwa_clid || x.ctwaClickId) || /^ctwa_ad$/i.test(String(x.entryPointConversionSource||"")) || /^fb_ads$/i.test(String(x.conversionSource||x.entryPointConversionExternalSource||"")) ||
-   (/^ad$/i.test(String(x.sourceType||x.source_type||"")) && Boolean(x.sourceId||x.source_id))));
+ const queue=[data],seen=new Set();let inspected=0;
+ while(queue.length && inspected<150){
+  const x=queue.shift();
+  if(!x || typeof x!=="object" || seen.has(x))continue;
+  seen.add(x);inspected++;
+  if(Boolean(x.ctwaClid || x.ctwa_clid || x.ctwaClickId) || /^ctwa_ad$/i.test(String(x.entryPointConversionSource||"")) || /^fb_ads$/i.test(String(x.conversionSource||x.entryPointConversionExternalSource||"")) ||
+    (/^ad$/i.test(String(x.sourceType||x.source_type||"")) && Boolean(x.sourceId||x.source_id)))return true;
+  for(const [key,value] of Object.entries(x)){
+   if(value && typeof value==="object" && /(?:context|message|ad|ctwa|referr|external|quoted|invite)/i.test(key))queue.push(value);
+   else if(typeof value==="string" && /^(?:ctwa_ad|fb_ads)$/i.test(value) && /(?:source|conversion|entry|type)/i.test(key))return true;
+  }
+ }
+ return false;
 }
 const direct=s=>/^\d+@(?:lid|c\.us)$/.test(s);
 const masks=s=>createHash("sha256").update(s).digest("hex").slice(0,16);
@@ -76,17 +86,23 @@ function installMetaTemplate({client,env=process.env}) {
   if(!linked||m.fromMe||!direct(id)||!Number.isFinite(ts)||ts<cutoff||ts<Date.now()/1000-300||!isMetaAd(m._data))return;
   const key=masks(id);const msgId=wid(m.id)||m.id?.id;
   if(!msgId)return;
-  if(records.has(key)){status.deduplicated++;persist();return;}
+  const prior=records.get(key);
+  if(prior && Date.now()-Number(prior.at)<(prior.state==="sent"?30*86400000:24*3600000)){status.deduplicated++;persist();return;}
+  if(prior)records.delete(key);
   const now=Date.now();while(attempts.length&&attempts[0]<now-600000)attempts.shift();
   if(attempts.length>=20){records.set(key,{at:now,state:"circuit_blocked",messageId:msgId});status.circuitBlocked++;persist();return;}
   // Persist the attempt before the external side effect. An ambiguous outcome is never retried automatically.
   records.set(key,{at:now,state:"attempted",messageId:msgId});attempts.push(now);persist();
+  console.log("Meta qualifier enquiry detected",{chat:key,messageId:masks(msgId)});
   try {
-   const sent=await client.sendMessage(id,templateText);
-   const sentId=wid(sent?.id)||sent?.id?.id;
+   const sent=typeof m.reply==="function"
+     ? await m.reply(templateText,undefined,{waitUntilMsgSent:true})
+     : await client.sendMessage(id,templateText,{waitUntilMsgSent:true});
+   const sentId=wid(sent?.id)||sent?.id?.id||sent?.messageId||wid(sent?.message?.id);
    const state=sentId?"sent":"ambiguous";records.set(key,{at:now,state,messageId:msgId,sentId:sentId||null});
    if(sentId)status.sent++;else status.ambiguous++;
-  } catch {records.set(key,{at:now,state:"failed",messageId:msgId});status.failed++;}
+   console.log("Meta qualifier send result",{chat:key,state});
+  } catch(error){records.set(key,{at:now,state:"failed",messageId:msgId,error:String(error?.message||error).slice(0,120)});status.failed++;console.error("Meta qualifier send failed",String(error?.message||error).slice(0,120));}
   persist();
  }
  client.on("ready",()=>void ready().catch(()=>{}));

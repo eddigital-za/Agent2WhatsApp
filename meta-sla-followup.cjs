@@ -118,8 +118,21 @@ function installMetaSlaFollowup({ client, env = process.env, fetchFn = fetch, cl
   }
 
   async function history(chatId, limit = 100) {
-    const chat = await client.getChatById(chatId);
-    const messages = await chat.fetchMessages({ limit });
+    try {
+      const chat = await client.getChatById(chatId);
+      const messages = await chat.fetchMessages({ limit });
+      if (Array.isArray(messages)) return messages.sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
+    } catch (_) {}
+    if (!client.pupPage?.evaluate) throw new Error("WhatsApp history unavailable");
+    const messages = await client.pupPage.evaluate(async ({ chatId, limit }) => {
+      const chat = await window.WWebJS.getChat(chatId, { getAsModel: false });
+      return (chat?.msgs?.getModelsArray() || []).slice(-limit).map(item => ({
+        fromMe: item.id?.fromMe === true,
+        body: String(item.body || item.caption || ""),
+        timestamp: Number(item.t),
+        id: { _serialized: item.id?._serialized || item.id?.$1 || item.id?.id || "" },
+      })).sort((a, b) => a.timestamp - b.timestamp);
+    }, { chatId, limit });
     if (!Array.isArray(messages)) throw new Error("WhatsApp history unavailable");
     return messages;
   }
@@ -220,6 +233,15 @@ function installMetaSlaFollowup({ client, env = process.env, fetchFn = fetch, cl
           }
         } catch (error) {
           status.errors++;
+          row.failures = Number(row.failures || 0) + 1;
+          if (row.failures >= 8) {
+            row.state = "cancelled_unverifiable";
+            row.updatedAt = clock();
+            row.error = String(error?.message || error).slice(0, 120);
+            persist();
+            console.error("Meta SLA follow-up cancelled after repeated unverifiable history", { phone: row.phone.slice(-4) });
+            continue;
+          }
           row.dueAt = clock() + 15 * 60000;
           row.updatedAt = clock();
           row.error = String(error?.message || error).slice(0, 120);
